@@ -6,6 +6,7 @@ Arquitetura:
 - Armazenamento em ~/.cache/apuracao_renda/ (cross-platform)
 - Invalidação automática quando exclusion_keywords.json muda
 - Serialização via pickle para preservar objetos Transaction (Decimal, date, etc.)
+- Versionamento do parser via PARSER_VERSION para invalidar caches antigos
 """
 import hashlib
 import json
@@ -19,6 +20,10 @@ from datetime import datetime
 from src.transaction_parser import Transaction
 
 logger = logging.getLogger(__name__)
+
+# Versão do parser para versionamento de cache
+# Incrementar esta versão quando houver mudanças na lógica de parsing/extração
+PARSER_VERSION = "v3.1"
 
 # Diretório de cache cross-platform
 CACHE_DIR = Path.home() / ".cache" / "apuracao_renda"
@@ -45,12 +50,12 @@ def _compute_config_hash() -> str:
 
 def _get_cache_key(pdf_bytes: bytes) -> str:
     """
-    Gera chave de cache única combinando hash do PDF + hash da config.
-    Formato: {pdf_hash[:16]}_{config_hash}
+    Gera chave de cache única combinando hash do PDF + hash da config + versão do parser.
+    Formato: {pdf_hash[:16]}_{config_hash}_{parser_version}
     """
     pdf_hash = _compute_file_hash(pdf_bytes)[:16]
     config_hash = _compute_config_hash()
-    return f"{pdf_hash}_{config_hash}"
+    return f"{pdf_hash}_{config_hash}_{PARSER_VERSION}"
 
 
 def _get_cache_path(cache_key: str) -> Path:
@@ -83,6 +88,7 @@ def save_to_cache(pdf_bytes: bytes, transactions: List[Transaction], bank: str, 
             "source_name": source_name,
             "cached_at": datetime.now().isoformat(),
             "cache_version": "1.0",
+            "parser_version": PARSER_VERSION,
         }
         
         with open(cache_path, "wb") as f:
@@ -122,9 +128,15 @@ def load_from_cache(pdf_bytes: bytes) -> Optional[Tuple[List[Transaction], str, 
             cache_path.unlink(missing_ok=True)
             return None
             
-        required_keys = {"transactions", "bank", "holder", "source_name", "cache_version"}
+        required_keys = {"transactions", "bank", "holder", "source_name", "cache_version", "parser_version"}
         if not all(k in cache_data for k in required_keys):
             logger.warning(f"Cache corrompido (chaves faltando): {cache_key}")
+            cache_path.unlink(missing_ok=True)
+            return None
+        
+        # Verifica versão do parser - invalida cache se versão mudou
+        if cache_data.get("parser_version") != PARSER_VERSION:
+            logger.info(f"Cache invalidado por mudança de versão do parser: {cache_data.get('parser_version')} -> {PARSER_VERSION}")
             cache_path.unlink(missing_ok=True)
             return None
             

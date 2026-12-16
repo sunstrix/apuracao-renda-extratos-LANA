@@ -254,6 +254,49 @@ def _normalize_text(text: str) -> str:
     nfkd = unicodedata.normalize("NFKD", text)
     return "".join(c for c in nfkd if unicodedata.category(c) != "Mn").lower()
 
+
+def normalize_ocr_text(text: str) -> str:
+    """
+    Normaliza texto extraído por OCR para melhorar a classificação.
+    
+    Correções aplicadas:
+    1. Separa transições dígito↔letra (ex: "57ENVIADO" -> "57 ENVIADO")
+    2. Separa transições minúscula→MAIÚSCULA (ex: "enviadoPIX" -> "enviado PIX")
+    3. Separa palavras-chave financeiras coladas
+    4. Remove prefixos numéricos de data/hora no início (ex: "2308 PIX" -> "PIX")
+    5. Limpa espaços múltiplos
+    """
+    if not text:
+        return ""
+    
+    # 1. Separa dígito seguido de letra (ex: "57ENVIADO" -> "57 ENVIADO")
+    text = re.sub(r'(?<=\d)(?=[A-Za-zÀ-ÿ])', ' ', text)
+    
+    # 2. Separa letra minúscula seguida de maiúscula (ex: "enviadoPIX" -> "enviado PIX")
+    text = re.sub(r'(?<=[a-zà-ÿ])(?=[A-ZÀ-Ÿ])', ' ', text)
+    
+    # 3. Separa palavras-chave financeiras coladas
+    financial_keywords = [
+        'PIX', 'RECEBIDO', 'RECEBI', 'ENVIADO', 'DEBITO', 'CREDITO', 
+        'COMPRA', 'CARTAO', 'TRANSFERENCIA', 'PAGAMENTO', 'SALDO', 
+        'TARIFA', 'SAQUE', 'BOLETO', 'DOC', 'TED', 'RECEBIDO', 
+        'RECEBI', 'ENVIADO', 'DEBITO', 'CREDITO', 'COMPRA', 'CARTAO',
+        'TRANSFERENCIA', 'PAGAMENTO', 'SALDO', 'TARIFA', 'SAQUE', 'BOLETO'
+    ]
+    for kw in financial_keywords:
+        # Separa palavra-chave colada em letras (ex: "PIXRECEBIDO" -> "PIX RECEBIDO")
+        pattern = f'(?<=[A-Za-zÀ-ÿ])(?={kw})|(?<={kw})(?=[A-Za-zÀ-ÿ])'
+        text = re.sub(pattern, ' ', text)
+    
+    # 4. Remove prefixos numéricos de data/hora no início (ex: "2308 PIX" -> "PIX")
+    # Padrão: 4-6 dígitos no início seguidos de espaço e palavra
+    text = re.sub(r'^\d{4,6}\s+', '', text)
+    
+    # 5. Limpa espaços múltiplos
+    text = re.sub(r'\s+', ' ', text).strip()
+    
+    return text
+
 def _vowel_ratio(text: str) -> float:
     """Proporção de vogais entre as letras do texto (0.0 a 1.0)."""
     letters = [c for c in _normalize_text(text) if c.isalpha()]
@@ -767,6 +810,56 @@ def _extract_text_from_pdf_impl(file_bytes: bytes, source_name: str) -> List[str
         return []
 
     try:
+        # OCR PARALELO com ThreadPoolExecutor (até 4 workers)
+        import concurrent.futures
+        
+        def _ocr_single_page(args):
+            """Processa uma única página via OCR com normalização."""
+            page, lang, page_num = args
+            try:
+                pix = page.get_pixmap(dpi=200)
+                image = Image.open(io.BytesIO(pix.tobytes("png")))
+                text = pytesseract.image_to_string(image, lang=lang)
+                image.close()
+                # Normaliza o texto OCR para melhorar a classificação
+                normalized_text = normalize_ocr_text(text)
+                return page_num, normalized_text
+            except Exception as e:
+                logger.error(f"Erro no OCR da página {page_num}: {e}")
+                return page_num, ""
+        
+        with fitz.open(stream=file_bytes, filetype="pdf") as doc:
+            num_pages = len(doc)
+            # Limita o número de páginas para OCR para evitar travamento
+            pages_to_process = min(num_pages, 50)
+            
+            # Prepara argumentos para workers
+            worker_args = []
+            for page_num in range(pages_to_process):
+                page = doc.load_page(page_num)
+                worker_args.append((page, ocr_lang, page_num))
+            
+            # Processa em paralelo
+            pages_text = [None] * pages_to_process
+            max_workers = min(4, pages_to_process)
+            with concurrent.futures.ThreadPoolExecutor(max_workers=max_workers) as executor:
+                future_to_page = {
+                    executor.submit(_ocr_single_page, args): args[2] 
+                    for args in worker_args
+                }
+                
+                for future in concurrent.futures.as_completed(future_to_page):
+                    page_num, text = future.result()
+                    pages_text[page_num] = text
+            
+            # Se houve mais páginas que o limite, adiciona aviso
+            if num_pages > 50:
+                pages_text.append(
+                    f"\n[AVISO: O arquivo possui {num_pages} páginas. O processamento via OCR "
+                    f"foi limitado a 50 páginas para evitar travamento. "
+                    f"Considere usar a extração via Gemini ou dividir o arquivo.]"
+                )
+        
         _dump_debug_text(source_name, pages_text, f"ocr_{ocr_lang}")
         logger.info(f"Extração bem-sucedida via OCR paralelo ({ocr_lang}, {len(pages_text)} páginas)")
         return pages_text

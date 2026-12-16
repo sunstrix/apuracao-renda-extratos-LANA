@@ -8,11 +8,13 @@ look-ahead de valor inline (FIX H/J) e ALINHAMENTO POSICIONAL POR
 PÁGINA com o bloco "VALORES EM R$" (FIX N, rodada 5);
 parse_itau/bradesco/santander/caixa/bb/picpay: variações do layout dd/mm;
 parse_generic(): fallback universal.
-RODADA 9 - CORREÇÕES CRÍTICAS OCR:
+RODADA 10 - CORREÇÕES CRÍTICAS OCR:
 - Filtro obrigatório de linhas de saldo (SALDODIA, SALDO DO DIA, SALDO ANTERIOR, etc.)
 - Classificação semântica prioritária: histórico da transação > sufixo OCR sujo
 - Limpeza de valores monetários com letras coladas (ex: "9,00D" -> 9.00 + D)
 - Regex robusto para capturar valor + indicador C/D mesmo com ruído
+- Normalização de texto OCR para separar palavras coladas
+- Validação de datas para evitar anos impossíveis (ex: 04/07/418)
 """
 import re
 import logging
@@ -23,6 +25,8 @@ from datetime import date
 from decimal import Decimal, getcontext, InvalidOperation
 from typing import Any, Dict, List, Optional, Set, Tuple
 from dateutil import parser as date_parser
+
+
 
 # Configuração de precisão para valores monetários (2 casas decimais)
 getcontext().prec = 28
@@ -289,6 +293,49 @@ def _build_date(date_str: str, is_short: bool, context_year: Optional[int]) -> O
         return date_parser.parse(date_str, dayfirst=True).date()
     except (ValueError, OverflowError):
         return None
+
+
+def normalize_ocr_text(text: str) -> str:
+    """
+    Normaliza texto extraído por OCR para melhorar a classificação.
+    
+    Correções aplicadas:
+    1. Separa transições dígito↔letra (ex: "57ENVIADO" -> "57 ENVIADO")
+    2. Separa transições minúscula→MAIÚSCULA (ex: "enviadoPIX" -> "enviado PIX")
+    3. Separa palavras-chave financeiras coladas
+    4. Remove prefixos numéricos de data/hora no início (ex: "2308 PIX" -> "PIX")
+    5. Limpa espaços múltiplos
+    """
+    if not text:
+        return ""
+    
+    # 1. Separa dígito seguido de letra (ex: "57ENVIADO" -> "57 ENVIADO")
+    text = re.sub(r'(?<=\d)(?=[A-Za-zÀ-ÿ])', ' ', text)
+    
+    # 2. Separa letra minúscula seguida de maiúscula (ex: "enviadoPIX" -> "enviado PIX")
+    text = re.sub(r'(?<=[a-zà-ÿ])(?=[A-ZÀ-Ÿ])', ' ', text)
+    
+    # 3. Separa palavras-chave financeiras coladas
+    financial_keywords = [
+        'PIX', 'RECEBIDO', 'RECEBI', 'ENVIADO', 'DEBITO', 'CREDITO', 
+        'COMPRA', 'CARTAO', 'TRANSFERENCIA', 'PAGAMENTO', 'SALDO', 
+        'TARIFA', 'SAQUE', 'BOLETO', 'DOC', 'TED', 'RECEBIDO', 
+        'RECEBI', 'ENVIADO', 'DEBITO', 'CREDITO', 'COMPRA', 'CARTAO',
+        'TRANSFERENCIA', 'PAGAMENTO', 'SALDO', 'TARIFA', 'SAQUE', 'BOLETO'
+    ]
+    for kw in financial_keywords:
+        # Separa palavra-chave colada em letras (ex: "PIXRECEBIDO" -> "PIX RECEBIDO")
+        pattern = f'(?<=[A-Za-zÀ-ÿ])(?={kw})|(?<={kw})(?=[A-Za-zÀ-ÿ])'
+        text = re.sub(pattern, ' ', text)
+    
+    # 4. Remove prefixos numéricos de data/hora no início (ex: "2308 PIX" -> "PIX")
+    # Padrão: 4-6 dígitos no início seguidos de espaço e palavra
+    text = re.sub(r'^\d{4,6}\s+', '', text)
+    
+    # 5. Limpa espaços múltiplos
+    text = re.sub(r'\s+', ' ', text).strip()
+    
+    return text
 
 def _clean_description(line: str, date_str: str, amount_str: str) -> str:
     desc = line

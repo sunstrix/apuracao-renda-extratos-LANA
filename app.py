@@ -455,9 +455,9 @@ def main():
                 for future in as_completed(future_to_file):
                     uf = future_to_file[future]
                     try:
-<<<<<<< HEAD
                         # Nova tupla: (file_name, success, txs, bank, holder, error, info_gemini, elapsed, source)
-                        result = future.result()
+                        # CORREÇÃO: Adicionado timeout de 10 minutos (600s) para evitar travamento infinito
+                        result = future.result(timeout=600)
                         if len(result) == 9:
                             (file_name, success, txs, bank, holder, error, info_gemini, elapsed, source) = result
                         else:
@@ -466,10 +466,6 @@ def main():
                             elapsed = 0.0
                             source = "unknown"
                         
-=======
-                        # CORREÇÃO: Adicionado timeout de 10 minutos (600s) para evitar travamento infinito
-                        (file_name, success, txs, bank, holder, error, info_gemini) = future.result(timeout=600)
->>>>>>> 9d6ee560cccb6039bdccf8f0b529818fe974f42f
                         completed_count += 1
                         total_time += elapsed
                         
@@ -487,7 +483,6 @@ def main():
                             institutions.add(bank_display_name(bank))
                             if not detected_holder and holder:
                                 detected_holder = holder
-<<<<<<< HEAD
                             
                             # Ícone por fonte
                             if source == "cache":
@@ -502,12 +497,6 @@ def main():
                             failed_files.append((file_name, error))
                             status.write(f"\u26A0\uFE0F {file_name}: {error}")  # ⚠️
                         
-=======
-                            selo = "\U0001F916" if info_gemini.get("used") else "\u2705"
-                            status.write(f"{selo} {file_name}: {len(txs)} transações ({bank_display_name(bank)})")
-                        else:
-                            failed_files.append((file_name, error))
-                            status.write(f"\u26A0\uFE0F {file_name}: {error}")
                         progress.progress(
                             completed_count / total,
                             text=f"Processado {completed_count}/{total} arquivos"
@@ -517,7 +506,6 @@ def main():
                         logger.error("Timeout ao processar %s: %s", uf.name, te)
                         failed_files.append((uf.name, "Timeout: o processamento excedeu 10 minutos."))
                         status.write(f"\u26A0\uFE0F {uf.name}: Timeout (excedeu 10 minutos)")
->>>>>>> 9d6ee560cccb6039bdccf8f0b529818fe974f42f
                         progress.progress(
                             completed_count / total,
                             text=f"Processado {completed_count}/{total} arquivos"
@@ -526,11 +514,7 @@ def main():
                         completed_count += 1
                         logger.error("Erro inesperado ao processar %s: %s", uf.name, e)
                         failed_files.append((uf.name, str(e)))
-<<<<<<< HEAD
-                        status.write(f"\u26A0\uFE0F {uf.name}: {e}")  # ⚠️
-=======
                         status.write(f"\u26A0\uFE0F {uf.name}: {e}")
->>>>>>> 9d6ee560cccb6039bdccf8f0b529818fe974f42f
                         progress.progress(
                             completed_count / total,
                             text=f"Processado {completed_count}/{total} arquivos"
@@ -554,11 +538,7 @@ def main():
             )
             
         if raw_all:
-<<<<<<< HEAD
             st.toast(f"\u2705 {len(raw_all)} transações extraídas de {total - len(failed_files)} arquivo(s) em {total_time:.2f}s", icon="\u2705")
-=======
-            st.toast(f"\u2705 {len(raw_all)} transações extraídas de {total - len(failed_files)} arquivo(s)", icon="\u2705")
->>>>>>> 9d6ee560cccb6039bdccf8f0b529818fe974f42f
         if failed_files:
             st.toast(f"\u26A0\uFE0F {len(failed_files)} arquivo(s) com erro", icon="\u26A0\uFE0F")
             

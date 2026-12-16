@@ -22,8 +22,6 @@ serverPort = 8501
 
 [runner]
 magicEnabled = true
-installTracer = false
-fixMatplotlib = true
 
 [logger]
 level = "info"

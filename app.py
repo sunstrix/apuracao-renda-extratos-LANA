@@ -30,7 +30,7 @@ Bug crítico da deduplicação: movida de calculate_income_metrics() para
 app.py, ANTES da revisão manual. Assim os índices da tabela de revisão
 correspondem aos índices reais da lista de duplicada, evitando que
 decisões do operador recaiam sobre transações erradas.
-Regressão regex: HOLDER_EXCLUSION_KEYWORDS revertido de 'NUs' para 'NU\s'
+Regressão regex: HOLDER_EXCLUSION_KEYWORDS revertido de 'NUs' para 'NU\\s'
 (espaço após NU), restaurando filtro correto contra "NU PAGAMENTOS S.A.".
 Warnings de depreciação: use_container_width substituído por width="stretch"
 (compatível com Streamlit >= 1.62).
@@ -41,6 +41,7 @@ CORREÇÃO: Emojis removidos de f-strings para evitar SyntaxError.
 import logging
 import os
 import re
+import time
 import streamlit as st
 import pandas as pd
 from decimal import Decimal, InvalidOperation
@@ -55,6 +56,7 @@ from src.gemini_extractor import (
     extract_transactions_via_gemini,
     gemini_available,
 )
+from src.cache_manager import load_from_cache, save_to_cache, get_cache_stats
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
@@ -82,7 +84,7 @@ load_css("style.css")
 
 # ---------------------------------------------------------------------------
 # PERF-7: Regex compiladas FORA da função para evitar recompilação a cada chamada
-# CORREÇÃO: 'NUs' revertido para 'NU\s' (espaço após NU)
+# CORREÇÃO: 'NUs' revertido para 'NU\\s' (espaço após NU)
 # ---------------------------------------------------------------------------
 HOLDER_EXCLUSION_KEYWORDS = re.compile(
     r"(CPF|CNPJ|AGÊNCIA|AGENCIA|CONTA|BANCO|MOVIMENTA|SALDO|EXTRATO|NU\s|VALORES)",
@@ -132,19 +134,48 @@ def try_detect_holder_name(text_pages) -> str:
             return cand
     return ""
 
-def _process_single_pdf(uploaded_file, use_gemini: bool = False):
+def _process_single_pdf(uploaded_file, mode: str = "local", gemini_ok: bool = False):
     """
     Processa um único PDF e retorna os resultados.
-    Roteamento (RODADA GEMINI):
-    1) se use_gemini: detecta o banco via leitura parcial do texto,
-    tenta a API Gemini (PDF nativo, sem OCR local);
-    erro controlado ou 0 transações => cai no passo 2;
-    2) pipeline local determinístico (PyMuPDF/pdfplumber/OCR + parsers).
+    
+    Modos de extração:
+    - "local": Apenas pipeline local determinístico (padrão, sem API)
+    - "hybrid": Tenta local primeiro; se PDF for só imagem (sem camada de texto) E gemini_ok, usa Gemini
+    - "force_gemini": Força uso do Gemini (requer gemini_ok=True)
+    
+    Cache: Usa cache persistente SHA-256 (pdf_bytes + exclusion_keywords.json)
     """
     info_gemini = {"used": False, "mismatches": []}
+    start_time = time.perf_counter()
     
-    # --- Caminho 1: Gemini (nuvem), somente se autorizado pelo operador ---
-    if use_gemini:
+    uploaded_file.seek(0)
+    pdf_bytes = uploaded_file.read()
+    
+    # --- Cache persistente SHA-256 ---
+    cached = load_from_cache(pdf_bytes)
+    if cached is not None:
+        txs, bank, holder, source_name = cached
+        elapsed = time.perf_counter() - start_time
+        logger.info(f"Cache hit para {uploaded_file.name}: {len(txs)} transações em {elapsed:.3f}s")
+        return (uploaded_file.name, True, txs, bank, holder, None, info_gemini, elapsed, "cache")
+    
+    # --- Determina se deve tentar Gemini ---
+    use_gemini_now = False
+    if mode == "force_gemini" and gemini_ok:
+        use_gemini_now = True
+    elif mode == "hybrid" and gemini_ok:
+        # Verifica se PDF tem camada de texto
+        try:
+            from src.pdf_extractor import pdf_has_text
+            uploaded_file.seek(0)
+            if not pdf_has_text(pdf_bytes):
+                logger.info(f"PDF {uploaded_file.name} sem camada de texto - tentando Gemini (modo híbrido)")
+                use_gemini_now = True
+        except Exception:
+            pass
+    
+    # --- Caminho 1: Gemini (nuvem), conforme modo ---
+    if use_gemini_now:
         try:
             uploaded_file.seek(0)
             pdf_bytes = uploaded_file.read()
@@ -161,7 +192,10 @@ def _process_single_pdf(uploaded_file, use_gemini: bool = False):
                 holder = (data.get("titular") or "").strip() or None
                 info_gemini["used"] = True
                 info_gemini["mismatches"] = mismatches
-                return (uploaded_file.name, True, txs, bank, holder, None, info_gemini)
+                elapsed = time.perf_counter() - start_time
+                # Salva no cache
+                save_to_cache(pdf_bytes, txs, bank, holder, uploaded_file.name)
+                return (uploaded_file.name, True, txs, bank, holder, None, info_gemini, elapsed, "gemini")
             logger.warning(
                 "Gemini retornou 0 transações para %s; usando fallback local.",
                 uploaded_file.name,
@@ -171,15 +205,16 @@ def _process_single_pdf(uploaded_file, use_gemini: bool = False):
                 "Gemini indisponível/erro em %s (%s); usando fallback local.",
                 uploaded_file.name, ge,
             )
-            
-    # --- Caminho 2: pipeline local determinístico (fallback garantido) ---
+    
+    # --- Caminho 2: pipeline local determinístico (sempre disponível) ---
     try:
         uploaded_file.seek(0)
         pages = extract_text_from_pdf(uploaded_file)
         if not pages or not any(p.strip() for p in pages):
+            elapsed = time.perf_counter() - start_time
             return (uploaded_file.name, False, [], None, None,
                     "Arquivo não pôde ser lido (protegido por senha, corrompido ou sem camada de texto)",
-                    info_gemini)
+                    info_gemini, elapsed, "local_failed")
         full_text = "\n".join(pages)
         bank = detect_bank(full_text)
         
@@ -191,10 +226,14 @@ def _process_single_pdf(uploaded_file, use_gemini: bool = False):
         if not detected_holder:
             detected_holder = try_detect_holder_name(pages)
             
-        return (uploaded_file.name, True, txs, bank, detected_holder, None, info_gemini)
+        elapsed = time.perf_counter() - start_time
+        # Salva no cache
+        save_to_cache(pdf_bytes, txs, bank, detected_holder, uploaded_file.name)
+        return (uploaded_file.name, True, txs, bank, detected_holder, None, info_gemini, elapsed, "local")
     except Exception as e:
+        elapsed = time.perf_counter() - start_time
         logger.error("Erro ao processar %s: %s", uploaded_file.name, e)
-        return (uploaded_file.name, False, [], None, None, str(e), info_gemini)
+        return (uploaded_file.name, False, [], None, None, str(e), info_gemini, elapsed, "local_error")
 
 def build_review_dataframe(raw) -> pd.DataFrame:
     """
@@ -224,11 +263,15 @@ def build_review_dataframe(raw) -> pd.DataFrame:
 # ---------------------------------------------------------------------------
 # HERO SECTION (Header profissional com logo, título, autoria e badge)
 # ---------------------------------------------------------------------------
-def render_hero_section(gemini_ok: bool) -> None:
+def render_hero_section(extraction_mode: str = "local", gemini_ok: bool = False) -> None:
     """Renderiza o cabeçalho hero com logo SVG, título, autoria e badge de status."""
-    badge_class = "badge-success" if gemini_ok else "badge-info"
-    badge_text = "Gemini Ativo" if gemini_ok else "Modo Local"
-    badge_dot = '<span class="badge-dot"></span>' if gemini_ok else ""
+    mode_badges = {
+        "local": ("badge-info", "⚡ Modo Local Instantâneo", ""),
+        "hybrid": ("badge-success" if gemini_ok else "badge-warning", "🧠 Modo Híbrido", '<span class="badge-dot"></span>' if gemini_ok else ""),
+        "force_gemini": ("badge-success" if gemini_ok else "badge-danger", "🤖 Forçar API Gemini", '<span class="badge-dot"></span>' if gemini_ok else ""),
+    }
+    badge_class, badge_text, badge_dot = mode_badges.get(extraction_mode, ("badge-info", "Modo Local", ""))
+    
     st.markdown(
         f"""
         <div class="app-header">
@@ -291,33 +334,76 @@ def main():
     gemini_ok = gemini_available()
     
     # Hero section (com autoria no topo)
-    render_hero_section(gemini_ok)
+    render_hero_section(extraction_mode, gemini_ok)
     
     # ------------------------------------------------------------------ #
-    # Configuração de extração (RODADA GEMINI): toggle + consentimento
+    # Configuração de extração: Seletor de modo (LOCAL-FIRST)
     # ------------------------------------------------------------------ #
     with st.sidebar:
         st.header("Configuração de Extração")
-        use_gemini_cfg = st.checkbox(
-            "Extração via Gemini (nuvem)",
-            value=gemini_ok,
-            disabled=not gemini_ok,
-            help="Lê o PDF diretamente na API Gemini (sem OCR local). "
-                 "Sem GEMINI_API_KEY no .env/secrets, o fluxo local é usado.",
-        )
-        consent_gemini = False
-        if use_gemini_cfg:
-            consent_gemini = st.checkbox(
-                "Autorizo o envio destes PDFs à API Gemini "
-                "(dados financeiros sensíveis).",
-                value=False,
-            )
-            if not consent_gemini:
-                st.caption("Sem consentimento, o fluxo local será usado.")
-        use_gemini = use_gemini_cfg and consent_gemini
+        
+        mode_options = {
+            "local": "⚡ Local Instantâneo (Sem API - Recomendado)",
+            "hybrid": "🧠 Híbrido (Local + IA apenas se PDF escaneado/falhar)",
+            "force_gemini": "🤖 Forçar API Gemini",
+        }
+        
+        # Default para "local" (funciona sem API key)
+        default_mode = "local"
         if not gemini_ok:
-            st.caption("Gemini: chave não configurada (.env). Fluxo local ativo.")
-            
+            # Se não tem API key, desabilita modos que precisam dela
+            mode_options = {
+                "local": "⚡ Local Instantâneo (Sem API - Recomendado)",
+                "hybrid": "🧠 Híbrido (Indisponível - sem GEMINI_API_KEY)",
+                "force_gemini": "🤖 Forçar API Gemini (Indisponível - sem GEMINI_API_KEY)",
+            }
+        
+        extraction_mode = st.radio(
+            "Modo de Extração",
+            options=list(mode_options.keys()),
+            format_func=lambda k: mode_options[k],
+            index=0,
+            help=(
+                "⚡ Local Instantâneo: Pipeline determinístico 100% offline (PyMuPDF/pdfplumber/OCR + parsers). "
+                "Mais rápido, sem dependência de rede, privacidade total.\n\n"
+                "🧠 Híbrido: Usa local por padrão; aciona Gemini APENAS se PDF for imagem escaneada "
+                "(sem camada de texto) E houver GEMINI_API_KEY configurada.\n\n"
+                "🤖 Forçar API Gemini: Tenta Gemini em todos os PDFs. Requer GEMINI_API_KEY válida e consentimento LGPD."
+            ),
+        )
+        
+        # Consentimento LGPD para modos que usam Gemini
+        consent_gemini = False
+        if extraction_mode in ("hybrid", "force_gemini"):
+            if not gemini_ok:
+                st.error("⚠️ GEMINI_API_KEY não configurada no .env ou variáveis de ambiente. "
+                         "Configure a chave para usar modos com IA.")
+            else:
+                consent_gemini = st.checkbox(
+                    "Autorizo o envio dos PDFs à API Gemini (dados financeiros sensíveis - LGPD).",
+                    value=False,
+                    help="Obrigatório para qualquer uso da API Gemini. "
+                         "Sem consentimento, o fluxo local será usado mesmo no modo Híbrido/Forçar.",
+                )
+                if not consent_gemini:
+                    st.caption("⚠️ Sem consentimento LGPD, o fluxo local será usado.")
+        
+        # Determina se Gemini será realmente usado
+        use_gemini = consent_gemini and extraction_mode in ("hybrid", "force_gemini") and gemini_ok
+        
+        if not gemini_ok and extraction_mode != "local":
+            st.caption("💡 Configure GEMINI_API_KEY no arquivo .env para habilitar modos com IA.")
+        
+        # Info de cache
+        with st.expander("📦 Cache & Performance", expanded=False):
+            stats = get_cache_stats()
+            st.caption(f"Entradas em cache: {stats['entries']} | Tamanho: {stats['total_size_mb']} MB")
+            if st.button("Limpar Cache", help="Remove todos os caches persistentes (SHA-256)"):
+                from src.cache_manager import clear_cache
+                cleared = clear_cache()
+                st.success(f"Cache limpo: {cleared} entradas removidas.")
+                st.rerun()
+        
     for key, default in (("raw_transactions", None), ("metrics", None),
                          ("detected_holder", ""), ("institutions", None),
                          ("reviewed", False),
@@ -349,6 +435,10 @@ def main():
         gemini_mismatches = []
         gemini_used_any = False
         failed_files = []
+        total_time = 0.0
+        cache_hits = 0
+        local_count = 0
+        gemini_count = 0
         
         with st.status("Processando extratos...", expanded=True) as status:
             progress = st.progress(0.0, text="Iniciando processamento paralelo...")
@@ -358,29 +448,53 @@ def main():
             
             with ThreadPoolExecutor(max_workers=max_workers) as executor:
                 future_to_file = {
-                    executor.submit(_process_single_pdf, uf, use_gemini): uf
+                    executor.submit(_process_single_pdf, uf, extraction_mode, gemini_ok): uf
                     for uf in uploaded_files
                 }
                 for future in as_completed(future_to_file):
                     uf = future_to_file[future]
                     try:
-                        (file_name, success, txs, bank, holder, error, info_gemini) = future.result()
+                        # Nova tupla: (file_name, success, txs, bank, holder, error, info_gemini, elapsed, source)
+                        result = future.result()
+                        if len(result) == 9:
+                            (file_name, success, txs, bank, holder, error, info_gemini, elapsed, source) = result
+                        else:
+                            # Compatibilidade com versão antiga (sem elapsed, source)
+                            (file_name, success, txs, bank, holder, error, info_gemini) = result
+                            elapsed = 0.0
+                            source = "unknown"
+                        
                         completed_count += 1
-                        if info_gemini.get("used"):
+                        total_time += elapsed
+                        
+                        if source == "cache":
+                            cache_hits += 1
+                        elif source == "gemini" or info_gemini.get("used"):
+                            gemini_count += 1
                             gemini_used_any = True
                             gemini_mismatches.extend(info_gemini.get("mismatches", []))
+                        else:
+                            local_count += 1
+                        
                         if success:
                             raw_all.extend(txs)
                             institutions.add(bank_display_name(bank))
                             if not detected_holder and holder:
                                 detected_holder = holder
-                            # CORREÇÃO: Emoji removido de f-string
-                            selo = "\U0001F916" if info_gemini.get("used") else "\u2705"  # 🤖 ou ✅
-                            status.write(f"{selo} {file_name}: {len(txs)} transações ({bank_display_name(bank)})")
+                            
+                            # Ícone por fonte
+                            if source == "cache":
+                                selo = "⚡"  # cache hit
+                            elif source == "gemini" or info_gemini.get("used"):
+                                selo = "\U0001F916"  # 🤖
+                            else:
+                                selo = "\u2705"  # ✅
+                            
+                            status.write(f"{selo} {file_name}: {len(txs)} transações ({bank_display_name(bank)}) [{source}, {elapsed:.2f}s]")
                         else:
                             failed_files.append((file_name, error))
-                            # CORREÇÃO: Emoji removido de f-string
                             status.write(f"\u26A0\uFE0F {file_name}: {error}")  # ⚠️
+                        
                         progress.progress(
                             completed_count / total,
                             text=f"Processado {completed_count}/{total} arquivos"
@@ -389,19 +503,22 @@ def main():
                         completed_count += 1
                         logger.error("Erro inesperado ao processar %s: %s", uf.name, e)
                         failed_files.append((uf.name, str(e)))
-                        # CORREÇÃO: Emoji removido de f-string
                         status.write(f"\u26A0\uFE0F {uf.name}: {e}")  # ⚠️
                         progress.progress(
                             completed_count / total,
                             text=f"Processado {completed_count}/{total} arquivos"
                         )
             progress.progress(1.0, text="Processamento concluído!")
-            status.update(label="Processamento concluído!", state="complete")
+            
+            # Mensagem de resumo com tempo total
+            mode_label = mode_options.get(extraction_mode, extraction_mode)
+            status.update(
+                label=f"Processamento concluído! {total} arquivo(s) em {total_time:.2f}s "
+                      f"(Cache: {cache_hits}, Local: {local_count}, Gemini: {gemini_count}) — Modo: {mode_label}",
+                state="complete"
+            )
             
         # CORREÇÃO CRÍTICA: Deduplicação ANTES da revisão manual
-        # Assim os índices da tabela de revisão correspondem aos índices reais
-        # da lista deduplicada, evitando que decisões do operador recaiam
-        # sobre transações erradas.
         raw_all, duplicates_removed = deduplicate_transactions(raw_all)
         if duplicates_removed > 0:
             logger.info(
@@ -411,9 +528,9 @@ def main():
             
         # Toast de sucesso/erro
         if raw_all:
-            st.toast(f"\u2705 {len(raw_all)} transações extraídas de {total - len(failed_files)} arquivo(s)", icon="\u2705")  # ✅
+            st.toast(f"\u2705 {len(raw_all)} transações extraídas de {total - len(failed_files)} arquivo(s) em {total_time:.2f}s", icon="\u2705")
         if failed_files:
-            st.toast(f"\u26A0\uFE0F {len(failed_files)} arquivo(s) com erro", icon="\u26A0\uFE0F")  # ⚠️
+            st.toast(f"\u26A0\uFE0F {len(failed_files)} arquivo(s) com erro", icon="\u26A0\uFE0F")
             
         if gemini_used_any and gemini_mismatches:
             st.warning(

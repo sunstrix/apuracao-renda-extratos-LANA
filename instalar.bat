@@ -1,5 +1,4 @@
 @echo off
-chcp 65001 >nul
 setlocal EnableDelayedExpansion
 cd /d "%~dp0"
 
@@ -8,7 +7,7 @@ if not exist "%LOG_DIR%" mkdir "%LOG_DIR%"
 
 if not exist "%LOG_DIR%\.gitignore" (
     echo * > "%LOG_DIR%\.gitignore"
-    echo ^!.gitignore >> "%LOG_DIR%\.gitignore"
+    echo !.gitignore >> "%LOG_DIR%\.gitignore"
 )
 
 for /f "usebackq delims=" %%a in (`powershell -NoProfile -Command "Get-Date -Format yyyyMMdd_HHmmss" 2^>nul`) do set "TS=%%a"

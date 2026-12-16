@@ -14,7 +14,8 @@ def test_exclude_same_ownership():
     )
     is_excluded, reason = evaluate_transaction(tx)
     assert is_excluded is True
-    assert reason == "Transferência de mesma titularidade"
+    # O motivo agora inclui "(palavra-chave)" pois é detectado via regex de fronteira
+    assert reason == "Transferência de mesma titularidade (palavra-chave)"
 
 
 def test_exclude_investment():
@@ -54,11 +55,12 @@ def test_include_valid_income():
 
 
 def test_debit_is_excluded():
-    """Testa que débitos (valores negativos) são excluídos da apuração de renda."""
+    """Testa que débitos (is_credit=False) são excluídos da apuração de renda."""
     tx = Transaction(
         date=date(2023, 10, 20),
         description="Pagamento boleto",
-        amount=-120.00
+        amount=120.00,
+        is_credit=False  # Explícitamente débito
     )
     is_excluded, reason = evaluate_transaction(tx)
     assert is_excluded is True

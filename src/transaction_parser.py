@@ -8,12 +8,11 @@ look-ahead de valor inline (FIX H/J) e ALINHAMENTO POSICIONAL POR
 PÁGINA com o bloco "VALORES EM R$" (FIX N, rodada 5);
 parse_itau/bradesco/santander/caixa/bb/picpay: variações do layout dd/mm;
 parse_generic(): fallback universal.
-RODADA 7 - REESCRITA ESTRUTURAL DO PARSER SANTANDER:
-Extração por BLOCO de texto (markers), não mais linha-a-linha.
-Tokenizador de string colapsada (OCR cola tudo em 1 linha).
-Filtro anti-lixo replicado no _parse_generic_lines (bloqueia
-SALARIO MINIMO, DOLAR, EURO, CDI, IPCA, etc. como renda).
-Extração do titular via extract_santander_holder().
+RODADA 9 - CORREÇÕES CRÍTICAS OCR:
+- Filtro obrigatório de linhas de saldo (SALDODIA, SALDO DO DIA, SALDO ANTERIOR, etc.)
+- Classificação semântica prioritária: histórico da transação > sufixo OCR sujo
+- Limpeza de valores monetários com letras coladas (ex: "9,00D" -> 9.00 + D)
+- Regex robusto para capturar valor + indicador C/D mesmo com ruído
 """
 import re
 import logging
@@ -37,7 +36,7 @@ logger = logging.getLogger(__name__)
 def _normalize_text(text: str) -> str:
     """Remove acentos e baixa caixa para análise estatística/semântica."""
     nfkd = unicodedata.normalize("NFKD", text or " ")
-    return " ".join(c for c in nfkd if unicodedata.category(c) != "Mn").lower()
+    return "".join(c for c in nfkd if unicodedata.category(c) != "Mn").lower()
 
 @dataclass
 class Transaction:
@@ -60,9 +59,20 @@ MESES_PT = {
 DATE_FULL_REGEX = r'\b(\d{1,2}[/.-]\d{1,2}[/.-]\d{2,4})\b'
 DATE_SHORT_REGEX = r'^(\d{1,2}[/.-]\d{1,2})\b'
 MONTH_HEADER_REGEX = r'^(0[1-9]|1[0-2])/\d{2,4}$'
-MONEY_REGEX = r'(?:R$\s*)?([-+]?(?:\d{1,3}(?:\.\d{3})+|\d+),\d{2})\b'
-MONEY_END_REGEX = r'([-+]?(?:\d{1,3}(?:\.\d{3})+|\d+),\d{2})\s*$'
+# Regex melhorado: captura valor monetário BR + indicador opcional C/D (mesmo colado)
+# Exemplos: "1.234,56", "1234,56", "9,00D", "369,85D", "-1.234,56", "+1.234,56"
+MONEY_REGEX = r'(?:R\$\s*)?([-+]?(?:\d{1,3}(?:\.\d{3})+|\d+),\d{2})\s*([CD])?'
+MONEY_END_REGEX = r'([-+]?(?:\d{1,3}(?:\.\d{3})+|\d+),\d{2})\s*([CD])?\s*$'
 MONEY_ONLY_REGEX = r'[-+]?\d{1,3}(?:\.\d{3})*,\d{2}'
+
+# Palavras-chave para identificar linhas de SALDO (devem ser IGNORADAS, não são movimentação)
+BALANCE_KEYWORDS = (
+    "SALDODIA", "SALDO DIA", "SALDO DO DIA", "SALDO ANTERIOR", "SALDO FINAL",
+    "SALDO INICIAL", "SALDO DISPONIVEL", "SALDO DISPONÍVEL", "SALDO BLOQUEADO",
+    "SALDO TOTAL", "RESUMO", "TOTAL DE ENTRADAS", "TOTAL DE SAIDAS", "TOTAL DE SAÍDAS",
+    "TOTAL DE CREDITOS", "TOTAL DE DEBITOS", "TOTAL DE DÉBITOS", "TOTAL CRÉDITOS",
+    "SALDO CREDOR", "SALDO DEVEDOR", "SALDO EM", "SALDO ATUAL", "SALDO ANTERIOR",
+)
 
 SKIP_LINE_PREFIXES = (
     "SALDO ", "EXTRATO ", "PERIODO ", "PERÍODO ", "PAGINA ", "PÁGINA ",
@@ -106,11 +116,72 @@ NU_DEBIT_HINTS = (
 def _month_from_token(token: str) -> Optional[int]:
     return MESES_PT.get(_normalize_text(token)[:3].upper())
 
+def _is_balance_line(text: str) -> bool:
+    """
+    Detecta se a linha é um saldo (não é movimentação financeira).
+    Linhas de saldo contêm palavras-chave específicas e geralmente não têm
+    contraparte clara ou descrição de transação.
+    """
+    if not text:
+        return False
+    upper = text.upper()
+    # Verifica palavras-chave de saldo
+    for kw in BALANCE_KEYWORDS:
+        if kw in upper:
+            return True
+    return False
+
+def _is_transaction_starter(text: str) -> bool:
+    """
+    Detecta se a linha parece início de uma transação real (tem data + descrição + valor).
+    """
+    if not text:
+        return False
+    upper = text.upper()
+    # Deve ter data no início
+    if not re.match(r'^\d{1,2}/\d{1,2}(?:/\d{2,4})?', text):
+        return False
+    # Não deve ser linha de saldo
+    if _is_balance_line(text):
+        return False
+    return True
+
+def _extract_money_and_indicator(line: str) -> Tuple[Optional[str], Optional[str]]:
+    """
+    Extrai valor monetário e indicador C/D de uma linha, lidando com ruído OCR.
+    Retorna (valor_str, indicador) onde indicador é 'C', 'D' ou None.
+    Exemplos:
+      "9,00D" -> ("9,00", "D")
+      "369,85D C" -> ("369,85", "D")
+      "1.234,56 C" -> ("1.234,56", "C")
+      "-20,00" -> ("-20,00", None)
+      "+1.280,00" -> ("1.280,00", None)
+    """
+    if not line:
+        return None, None
+    
+    # Procura padrão: valor monetário + indicador opcional C/D (mesmo colado ou com espaço)
+    # Padrão: número com vírgula decimal + opcional C/D
+    matches = list(re.finditer(r'([-+]?(?:\d{1,3}(?:\.\d{3})+|\d+),\d{2})\s*([CD])?', line, re.IGNORECASE))
+    if not matches:
+        return None, None
+    
+    # Pega o último match (geralmente o valor da transação está no final)
+    match = matches[-1]
+    valor = match.group(1)
+    indicador = match.group(2).upper() if match.group(2) else None
+    
+    return valor, indicador
+
 def parse_money_value(text: str) -> Decimal:
-    """Converte 'R$ 1.234,56' / '-1.234,56' / '1500,00' / '169,08-' -> Decimal."""
+    """Converte 'R$ 1.234,56' / '-1.234,56' / '1500,00' / '169,08-' / '9,00D' -> Decimal."""
     if not text:
         return Decimal('0.00')
-    cleaned = text.replace("R$", "").replace("   ", "  ").strip()
+    # Remove indicador C/D se presente no final
+    cleaned = text.strip()
+    # Remove sufixo C/D
+    cleaned = re.sub(r'\s*[CD]$', '', cleaned, flags=re.IGNORECASE)
+    cleaned = cleaned.replace("R$", "").replace("   ", "  ").strip()
     is_negative = cleaned.startswith("-") or cleaned.endswith("-")
     cleaned = cleaned.replace("-", "").replace("+", "")
     cleaned = cleaned.replace(".", "").replace(",", ".")
@@ -119,6 +190,58 @@ def parse_money_value(text: str) -> Decimal:
         return -value if is_negative else value
     except (InvalidOperation, ValueError):
         return Decimal('0.00')
+
+def _semantic_classify_credit_debit(description: str) -> Optional[bool]:
+    """
+    Classifica crédito/débito baseado APENAS na semântica da descrição/histórico.
+    Prioridade máxima sobre qualquer sufixo OCR sujo.
+    Retorna True (crédito), False (débito), ou None (indeterminado).
+    """
+    if not description:
+        return None
+    low = _normalize_text(description)
+    
+    # CRÉDITO EXPLÍCITO (Entrada) - palavras-chave fortes
+    credit_keywords = (
+        "pix recebido", "pix creditado", "pix cred", "pix credito",
+        "ted recebida", "ted recebido", "doc recebido", "doc recebida",
+        "deposito", "depósito", "deposito em dinheiro", "deposito cheque",
+        "transferencia recebida", "transferência recebida", "transf recebida",
+        "salario", "salário", "vencimento", "proventos", "remuneracao", "remuneração",
+        "rendimento", "juros", "dividendo", "juros sobre capital proprio",
+        "credito", "crédito", "entrada", "aporte", "estorno", "reembolso",
+        "pix estorno", "ted estorno", "doc estorno",
+        "resgate", "resgate aplicacao", "resgate aplicacao financeira",
+    )
+    
+    # DÉBITO EXPLÍCITO (Saída) - palavras-chave fortes
+    debit_keywords = (
+        "pix enviado", "pix debitado", "pix debito", "pix débito", "pix pago",
+        "pix transferido", "pix transf", "pix saida", "pix saída",
+        "ted enviada", "ted enviado", "doc enviado", "doc enviada",
+        "saque", "saque caixa", "saque banco24h", "saque atm", "retirada",
+        "pagamento", "pagto", "pagamento boleto", "boleto pago", "boleto",
+        "compra cartao", "compra cartão", "compra debito", "compra débito",
+        "compra credito", "compra crédito", "cartao debito", "cartão débito",
+        "tarifa", "tarifa manutencao", "tarifa manutenção", "taxa",
+        "iof", "tarifa iof",
+        "debito automatico", "débito automático", "debito agendado",
+        "fatura", "fatura cartao", "fatura cartão",
+        "transferencia enviada", "transferência enviada", "transf enviada",
+        "ted saida", "ted saída", "doc saida", "doc saída",
+    )
+    
+    # Verifica crédito primeiro (mais específico)
+    for kw in credit_keywords:
+        if kw in low:
+            return True
+    
+    # Verifica débito
+    for kw in debit_keywords:
+        if kw in low:
+            return False
+    
+    return None
 
 def _semantic_credit_debit(description: str) -> Optional[bool]:
     low = _normalize_text(description)
@@ -220,6 +343,12 @@ def _parse_generic_lines(text: str, bank: str, source_file: str, use_suffix: boo
         if not line:
             i += 1
             continue
+        
+        # PULA LINHAS DE SALDO (não são movimentação)
+        if _is_balance_line(line):
+            i += 1
+            continue
+            
         header = re.match(MONTH_HEADER_REGEX, line)
         if header:
             context_year = int(header.group(2))
@@ -233,7 +362,7 @@ def _parse_generic_lines(text: str, bank: str, source_file: str, use_suffix: boo
         if any(kw in line_norm for kw in GENERIC_ANTI_LIXO_KEYWORDS_NORM):
             i += 1
             continue
-            
+             
         date_str: Optional[str] = None
         is_short = False
         full_dates = re.findall(DATE_FULL_REGEX, line)
@@ -251,25 +380,27 @@ def _parse_generic_lines(text: str, bank: str, source_file: str, use_suffix: boo
             i += 1
             continue
             
-        moneys = re.findall(MONEY_REGEX, line)
+        # Usa novo extrator de valor + indicador
+        amount_str, suffix = _extract_money_and_indicator(line)
         consumed_until = i
-        if not moneys:
+        if not amount_str:
             j = i + 1
             while j < min(i + 4, n):
                 nxt = lines[j]
-                if nxt and re.findall(MONEY_REGEX, nxt):
-                    moneys = re.findall(MONEY_REGEX, nxt)
-                    consumed_until = j
-                    break
+                if nxt:
+                    amt, suf = _extract_money_and_indicator(nxt)
+                    if amt:
+                        amount_str, suffix = amt, suf
+                        consumed_until = j
+                        break
                 if nxt and (re.findall(DATE_FULL_REGEX, nxt) or re.match(DATE_SHORT_REGEX, nxt)):
                     break
                 j += 1
                 
-        if not moneys:
+        if not amount_str:
             i += 1
             continue
             
-        amount_str = moneys[0]
         parsed_date = _build_date(date_str, is_short, context_year)
         if parsed_date is None:
             i += 1
@@ -284,13 +415,18 @@ def _parse_generic_lines(text: str, bank: str, source_file: str, use_suffix: boo
         if not description:
             description = "Lançamento não identificado"
             
-        is_credit = _infer_credit(line, amount_str)
-        if use_suffix:
+        # Classificação: prioridade semântica > sufixo > seção
+        is_credit = _semantic_classify_credit_debit(description)
+        if is_credit is None:
+            # Fallback para sufixo C/D
+            if suffix:
+                is_credit = suffix == "C"
+        if is_credit is None and use_suffix:
             idx = line.find(amount_str)
             if idx >= 0:
-                suffix = line[idx + len(amount_str):].strip()[:1].upper()
-                if suffix in ("C", "D"):
-                    is_credit = suffix == "C"
+                old_suffix = line[idx + len(amount_str):].strip()[:1].upper()
+                if old_suffix in ("C", "D"):
+                    is_credit = old_suffix == "C"
                     
         needs_review = is_credit is None
         amount = parse_money_value(amount_str)
@@ -309,7 +445,190 @@ def _parse_generic_lines(text: str, bank: str, source_file: str, use_suffix: boo
         i = consumed_until + 1
     return transactions
 
+# ---------------------------------------------------------------------------
+# Parser Genérico Inteligente para Extratos Brasileiros (fallback universal)
+# ---------------------------------------------------------------------------
+# Detecta padrões comuns em extratos BR:
+# - Data: DD/MM/AAAA ou DD/MM no início da linha
+# - Descrição: texto livre com tipos conhecidos (PIX, TED, DOC, BOLETO, etc.)
+# - Valor: monetário brasileiro (1.234,56 / 1234,56 / 12,34)
+# - Crédito/Débito: semântica do histórico > sufixo C/D > seção > prefixo +/-
+def parse_generic_br(text: str, bank: str = "generic", source_file: str = "") -> List[Transaction]:
+    """
+    Parser genérico inteligente para extratos bancários brasileiros.
+    Usado como fallback quando parser específico do banco falha ou não existe.
+    PRIORIDADE: Semântica do histórico > Sufixo C/D > Seção > Prefixo +/-
+    """
+    transactions: List[Transaction] = []
+    lines = [ln.strip() for ln in (text or "").splitlines()]
+    context_year: Optional[int] = None
+    current_section = None  # "E" para entradas/créditos, "S" para saídas/débitos
+    
+    # Detecta ano no cabeçalho (primeiras 30 linhas)
+    for line in lines[:30]:
+        year_match = re.search(r'(20\d{2})', line)
+        if year_match:
+            year = int(year_match.group(1))
+            if 2020 <= year <= 2030:
+                context_year = year
+                break
+    
+    if context_year is None:
+        context_year = date.today().year
+    
+    # Palavras-chave para identificar seções de crédito/débito
+    CREDIT_SECTION_KEYWORDS = (
+        'credito', 'creditos', 'entrada', 'entradas', 'receita', 'receitas',
+        'total de creditos', 'total de entradas', 'saldo credor'
+    )
+    DEBIT_SECTION_KEYWORDS = (
+        'debito', 'debitos', 'saida', 'saidas', 'despesa', 'despesas',
+        'total de debitos', 'total de saidas', 'total de saídas', 'saldo devedor'
+    )
+    
+    i, n = 0, len(lines)
+    while i < n:
+        line = lines[i]
+        i += 1
+        if not line:
+            continue
+        
+        # PULA LINHAS DE SALDO (não são movimentação)
+        if _is_balance_line(line):
+            continue
+        
+        low = line.lower()
+        low_nospace = low.replace(' ', '')
+        
+        # Detecta mudança de seção (créditos/débitos)
+        if any(kw in low_nospace for kw in CREDIT_SECTION_KEYWORDS) and 'total' in low_nospace:
+            current_section = "E"
+            continue
+        if any(kw in low_nospace for kw in DEBIT_SECTION_KEYWORDS) and 'total' in low_nospace:
+            current_section = "S"
+            continue
+        
+        # Pula cabeçalhos e rodapés comuns
+        if line.upper().startswith(SKIP_LINE_PREFIXES):
+            continue
+        
+        # Filtro anti-lixo
+        line_norm = _normalize_text(line)
+        if any(kw in line_norm for kw in GENERIC_ANTI_LIXO_KEYWORDS_NORM):
+            continue
+        
+        # Procura data no início da linha (DD/MM/AAAA ou DD/MM)
+        date_str: Optional[str] = None
+        is_short = False
+        date_match = re.match(r'^(\d{1,2}/\d{1,2}/\d{2,4})', line)
+        if date_match:
+            date_str = date_match.group(1)
+            is_short = len(date_str.split('/')[-1]) == 2
+        else:
+            date_match = re.match(r'^(\d{1,2}/\d{1,2})\b', line)
+            if date_match:
+                date_str = date_match.group(1)
+                is_short = True
+        
+        if not date_str:
+            continue
+        
+        # Usa novo extrator de valor + indicador
+        amount_str, suffix = _extract_money_and_indicator(line)
+        consumed_until = i - 1
+        if not amount_str:
+            # Procura nas próximas 3 linhas
+            j = i
+            while j < min(i + 3, n):
+                nxt = lines[j]
+                if not nxt:
+                    j += 1
+                    continue
+                amt, suf = _extract_money_and_indicator(nxt)
+                if amt:
+                    amount_str, suffix = amt, suf
+                    consumed_until = j
+                    break
+                # Para se achar outra data
+                if re.match(r'^\d{1,2}/\d{1,2}(?:/\d{2,4})?\b', nxt):
+                    break
+                j += 1
+        
+        if not amount_str:
+            continue
+        
+        parsed_date = _build_date(date_str, is_short, context_year)
+        if parsed_date is None:
+            continue
+        
+        # Extrai descrição (tudo entre data e valor)
+        val_idx = line.find(amount_str)
+        if val_idx < 0 and consumed_until > i - 1:
+            # Valor na linha seguinte
+            val_idx = lines[consumed_until].find(amount_str)
+            desc_line = line[len(date_str):].strip()
+            extra_lines = [lines[k] for k in range(i, consumed_until) if lines[k].strip()]
+            if extra_lines:
+                desc_line += " " + " ".join(extra_lines)
+        else:
+            desc_line = line[len(date_str):val_idx].strip() if val_idx > 0 else line[len(date_str):].strip()
+        
+        description = _clean_description(desc_line, "", amount_str)
+        if not description:
+            description = "Lançamento não identificado"
+        
+        # PRIORIDADE 1: Classificação semântica baseada no histórico
+        is_credit = _semantic_classify_credit_debit(description)
+        
+        # PRIORIDADE 2: Sufixo C/D explícito
+        if is_credit is None and suffix:
+            is_credit = suffix == 'C'
+        
+        # PRIORIDADE 3: Sinal explícito no valor
+        if is_credit is None:
+            if amount_str.startswith('+'):
+                is_credit = True
+            elif amount_str.startswith('-'):
+                is_credit = False
+        
+        # PRIORIDADE 4: Seção atual (cabeçalho de totais)
+        if is_credit is None:
+            if current_section == "E":
+                is_credit = True
+            elif current_section == "S":
+                is_credit = False
+        
+        needs_review = is_credit is None
+        amount = parse_money_value(amount_str)
+        
+        # Ajusta sinal conforme classificação
+        if is_credit is True and amount < 0:
+            amount = -amount
+        elif is_credit is False and amount > 0:
+            amount = -amount
+        
+        transactions.append(Transaction(
+            date=parsed_date,
+            description=description,
+            amount=amount,
+            is_credit=is_credit,
+            bank=bank,
+            source_file=source_file,
+            needs_review=needs_review,
+        ))
+        
+        i = consumed_until + 1
+    
+    return transactions
+
+
 def parse_generic(text: str, bank: str = "generic", source_file: str = "") -> List[Transaction]:
+    """Wrapper que tenta o parser genérico inteligente primeiro, depois o legado."""
+    # Tenta o novo parser inteligente
+    txs = parse_generic_br(text, bank=bank, source_file=source_file)
+    if txs:
+        return txs
+    # Fallback para o parser genérico legado
     return _parse_generic_lines(text, bank, source_file)
 
 # ---------------------------------------------------------------------------
@@ -657,55 +976,162 @@ def parse_inter(text: str, bank: str = "inter", source_file: str = "") -> List[T
     return transactions
 
 # ---------------------------------------------------------------------------
-# Parser Itaú (preservado)
+# Parser Itaú (melhorado para OCR real) — CORREÇÕES OCR
 # ---------------------------------------------------------------------------
+# Layout observado nos debug logs (OCR):
+# - "24/08/2026 PIX QRS Oig Gaming 23/08 -20,00"
+# - Data DD/MM/YYYY no início
+# - Tipo: PIX QRS/ORS/QORS, PIXTRANSF, RSCSS/RSCCS/RSHOP, SAQUE, FATURA, REND
+# - Contraparte (nome) após o tipo
+# - Valor com sinal explícito: -20,00 | +1.280,00 | 280,00 (sem sinal = crédito)
+# - "SALDO DO DIA" linhas de saldo (ignorar)
+# - Linhas de data soltas (continuação de transações multi-linha)
+# CORREÇÕES RODADA 9:
+# - Usa _is_balance_line() para filtrar saldos
+# - Usa _extract_money_and_indicator() para capturar valor + sufixo C/D sujo
+# - Usa _semantic_classify_credit_debit() para classificação semântica prioritária
 def parse_itau(text: str, bank: str = "itau", source_file: str = "") -> List[Transaction]:
-    txs = _parse_generic_lines(text, bank, source_file, use_suffix=True)
-    if not txs:
-        lines = [ln.strip() for ln in (text or "").splitlines()]
-        context_year = None
-        for line in lines[:20]:
-            year_match = re.search(r'(\d{4})', line)
-            if year_match:
-                year = int(year_match.group(1))
-                if 2020 <= year <= 2030:
-                    context_year = year
-                    break
-        for line in lines:
-            if not line or line.upper().startswith(('DATA', 'HISTÓRICO', 'VALOR', 'SALDO')):
-                continue
-            date_match = re.match(r'(\d{2}/\d{2}/\d{4})', line)
-            if not date_match:
-                continue
+    transactions: List[Transaction] = []
+    lines = [ln.strip() for ln in (text or "").splitlines()]
+    context_year = None
+    
+    # Detecta ano no cabeçalho
+    for line in lines[:20]:
+        year_match = re.search(r'(\d{4})', line)
+        if year_match:
+            year = int(year_match.group(1))
+            if 2020 <= year <= 2030:
+                context_year = year
+                break
+    
+    if context_year is None:
+        context_year = date.today().year
+    
+    # Regex para data no início da linha
+    DATE_RE = re.compile(r'^(\d{2}/\d{2}/\d{4})')
+    # Tipos de transação Itaú para classificar crédito/débito (fallback)
+    CRED_TYPES = ('PIXTRANSF', 'PIX TRANSF', 'REND PAGO', 'RENDIMENTO', 'DEPOSITO', 'CREDITO', 'SALARIO', 'APORTE')
+    DEB_TYPES = ('PIX QRS', 'PIX ORS', 'PIX QORS', 'PIXQRS', 'PIXORS', 'RSCSS', 'RSCCS', 'RSHOP', 
+                 'SAQUE', 'FATURA', 'PAGAMENTO', 'COMPRA', 'TARIFA', 'DEBITO', 'TRANSFERENCIA ENVIADA')
+    
+    i = 0
+    n = len(lines)
+    pending_desc_parts = []
+    
+    while i < n:
+        line = lines[i]
+        i += 1
+        if not line:
+            continue
+        
+        # PULA LINHAS DE SALDO (não são movimentação)
+        if _is_balance_line(line):
+            continue
+        
+        # Pula cabeçalhos conhecidos
+        upper_line = line.upper()
+        if upper_line.startswith(('DATA', 'HISTÓRICO', 'HISTORICO', 'VALOR', 'SALDO', 'PERÍODO', 'PERIODO', 'LANÇAMENTO', 'LANCAMENTO')):
+            continue
+        if 'SALDO DO DIA' in upper_line:
+            continue
+        if 'LIMITE DA CONTA' in upper_line or 'TOTAL CONTRATADO' in upper_line or 'EXTRATO CONTA' in upper_line:
+            continue
+        if 'ITÁU' in upper_line or 'ITAU' == upper_line or 'UNIBANCO' in upper_line:
+            continue
+        if 'AVISO' in upper_line or 'CONSULTA' in upper_line or 'RECLAMAÇÃO' in upper_line or 'OUVIDORIA' in upper_line:
+            continue
+        if 'WWW.ITAU.COM.BR' in upper_line or 'SAC' in upper_line or 'DEFICIENTE' in upper_line:
+            continue
+        
+        # Procura data no início (nova transação)
+        date_match = DATE_RE.match(line)
+        if date_match:
+            # Se tínhamos descrição pendente sem valor, descarta (linha de data solta)
+            pending_desc_parts = []
+            
             date_str = date_match.group(1)
             try:
                 parsed_date = date_parser.parse(date_str, dayfirst=True).date()
             except ValueError:
                 continue
-            money_matches = re.findall(r'([-+]?\d{1,3}(?:\.\d{3})*,\d{2})', line)
-            if not money_matches:
+            
+            # Usa novo extrator de valor + indicador C/D (mesmo com ruído OCR)
+            amount_str, suffix = _extract_money_and_indicator(line)
+            if not amount_str:
                 continue
-            amount_str = money_matches[0]
+            
             amount = parse_money_value(amount_str)
-            is_credit = None
-            idx = line.find(amount_str)
-            if idx >= 0:
-                suffix = line[idx + len(amount_str):].strip()[:1].upper()
-                if suffix == 'C':
+            
+            # PRIORIDADE 1: Classificação semântica baseada no histórico (prioridade máxima)
+            is_credit = _semantic_classify_credit_debit(line)
+            
+            # PRIORIDADE 2: Sufixo C/D explícito (mesmo colado: "9,00D")
+            if is_credit is None and suffix:
+                is_credit = suffix == 'C'
+            
+            # PRIORIDADE 3: Sinal explícito no valor (+/-)
+            if is_credit is None:
+                if amount_str.startswith('+'):
                     is_credit = True
-                elif suffix == 'D':
+                    amount = abs(amount)
+                elif amount_str.startswith('-'):
                     is_credit = False
-            description = line[len(date_str):idx].strip() if idx > 0 else "Lançamento não identificado"
-            if not description:
-                description = "Lançamento não identificado"
+                    amount = -abs(amount)
+            
+            # PRIORIDADE 4: Tipo de transação (fallback)
+            if is_credit is None:
+                upper_line = line.upper()
+                if any(t in upper_line for t in CRED_TYPES):
+                    is_credit = True
+                    amount = abs(amount)
+                elif any(t in upper_line for t in DEB_TYPES):
+                    is_credit = False
+                    amount = -abs(amount)
+                # Se ainda indeterminado, assume débito por segurança
+                else:
+                    is_credit = False
+                    amount = -abs(amount)
+            
+            # Extrai descrição: tudo entre data e valor
+            val_idx = line.rfind(amount_str.replace('+', '').replace('-', ''))
+            if val_idx < 0:
+                val_idx = line.find(amount_str)
+            desc_text = line[len(date_str):val_idx].strip() if val_idx > len(date_str) else ""
+            
+            # Limpa descrição
+            desc_text = re.sub(r'\s+', ' ', desc_text).strip(" -–|*")
+            
+            # Adiciona partes pendentes (ex: linhas de data solta anteriores)
+            if pending_desc_parts:
+                desc_text = " ".join(pending_desc_parts) + " " + desc_text
+                pending_desc_parts = []
+            
+            if not desc_text:
+                desc_text = "Lançamento não identificado"
+            
+            # Ajusta sinal conforme classificação
             if is_credit is True and amount < 0:
                 amount = -amount
-            txs.append(Transaction(
-                date=parsed_date, description=description, amount=amount,
+            elif is_credit is False and amount > 0:
+                amount = -amount
+            
+            transactions.append(Transaction(
+                date=parsed_date, description=desc_text, amount=amount,
                 is_credit=is_credit, bank=bank, source_file=source_file,
                 needs_review=(is_credit is None),
             ))
-    return txs
+        else:
+            # Linha sem data no início - pode ser continuação de descrição
+            # Só acumula se parecer descrição válida (letras, não só números)
+            if re.search(r'[A-Za-zÀ-ÿ]{3,}', line) and not DATE_RE.match(line):
+                # Evita acumular lixo
+                if len(line) > 2 and not line.isdigit() and not _is_balance_line(line):
+                    pending_desc_parts.append(line)
+                    # Limita acúmulo
+                    if len(pending_desc_parts) > 3:
+                        pending_desc_parts = pending_desc_parts[-3:]
+    
+    return transactions
 
 # ---------------------------------------------------------------------------
 # Parser Bradesco (preservado)
@@ -745,18 +1171,11 @@ _SANTANDER_SECTION_END_MARKERS = (
     "Lançamentos Pendentes e Futuros", "Lancamentos Pendentes e Futuros",
     "Compras com Cartão de Débito", "Compras com Cartao de Debito",
     "Comprovantes de Pagamento",
-    "Renda Fixa", "CDB / RDB",
+    "Renda Fixa", "CDB / RDB", "CDB/RDB",
     "Índices Econômicos", "Indices Economicos", "Índices Econômicos / Financeiros",
     "Pacote de Serviços", "Pacote de Servicos",
     "Fale Conosco", "Ouvidoria",
 )
-
-_SANTANDER_TX_STARTERS = (
-    r'PIX RECEBIDO', r'PIX ENVIADO', r'PAGAMENTO DE BOLETO',
-    r'PAGAMENTO CARTAO', r'DEBITO VISA', r'APLICACAO CDB', r'RESGATE CDB',
-    r'SALDO EM', r'ADM CARTAO', r'DEPOSITO', r'TRANSFERENCIA'
-)
-_SANTANDER_TX_STARTERS_RE = r'(?:' + '|'.join(_SANTANDER_TX_STARTERS) + r')'
 
 def _extract_santander_block(text: str) -> str:
     """
@@ -802,16 +1221,17 @@ def _tokenize_santander_block(block: str) -> List[str]:
     s = re.sub(r"(\d{2}/\d{2})(?=[A-ZÀ-Ü])", r"\n\1", s)
     
     # 5. Inserir quebra entre dígito e starter de transação (ex: 0,00PAGAMENTO -> 0,00\nPAGAMENTO)
-    s = re.sub(r"(\d)(?=" + _SANTANDER_TX_STARTERS_RE + r")", r"\1\n", s, flags=re.IGNORECASE)
+    starters_re = r'(?:PIX RECEBIDO|PIX ENVIADO|PAGAMENTO DE BOLETO|PAGAMENTO CARTAO|DEBITO VISA|APLICACAO CDB|RESGATE CDB|SALDO EM|ADM CARTAO|DEPOSITO|TRANSFERENCIA)'
+    s = re.sub(r"(\d)(?=" + starters_re + r")", r"\1\n", s, flags=re.IGNORECASE)
     
     # 5b. Inserir quebra entre valor e starter (mesmo com espaço) (ex: -55,00 APLICACAO -> -55,00\nAPLICACAO)
-    s = re.sub(r"(,\d{2})\s*(" + _SANTANDER_TX_STARTERS_RE + r")", r"\1\n\2", s, flags=re.IGNORECASE)
+    s = re.sub(r"(,\d{2})\s*(" + starters_re + r")", r"\1\n\2", s, flags=re.IGNORECASE)
     
     # 5c. Inserir quebra entre hífen e starter (ex: -12,00-PIX ENVIADO -> -12,00\n-PIX ENVIADO)
-    s = re.sub(r"(,\d{2})-(?=" + _SANTANDER_TX_STARTERS_RE + r")", r"\1\n-", s, flags=re.IGNORECASE)
+    s = re.sub(r"(,\d{2})-(?=" + starters_re + r")", r"\1\n-", s, flags=re.IGNORECASE)
     
     # 6. Inserir quebra entre letra e starter de transação (ex: SILVEIPAGAMENTO -> SILVEI\nPAGAMENTO)
-    s = re.sub(r"([A-Za-zÀ-ÿ])(?=" + _SANTANDER_TX_STARTERS_RE + r")", r"\1\n", s, flags=re.IGNORECASE)
+    s = re.sub(r"([A-Za-zÀ-ÿ])(?=" + starters_re + r")", r"\1\n", s, flags=re.IGNORECASE)
     
     # 7. Inserir espaço entre documento (5-8 dígitos) e valor (ex: 192012169,08 -> 192012 169,08)
     s = re.sub(r"(\d{5,8})(\d{1,3}(?:\.\d{3})*,\d{2})", r"\1 \2", s)
@@ -924,6 +1344,10 @@ def _parse_santander(text: str, bank: str = "santander", source_file: str = "") 
         if not line:
             continue
         
+        # PULA LINHAS DE SALDO (não são movimentação)
+        if _is_balance_line(line):
+            continue
+        
         low_norm = _normalize_text(line)
         
         # Ignora linhas que são claramente cabeçalho/rodapé de tabela
@@ -1010,13 +1434,21 @@ def parse_santander(text: str, bank: str = "santander", source_file: str = "") -
     return _parse_santander(text, bank, source_file)
 
 # ---------------------------------------------------------------------------
-# Parser Caixa Econômica Federal (preservado)
+# Parser Caixa Econômica Federal (melhorado para OCR real)
 # ---------------------------------------------------------------------------
+# Layouts observados nos debug logs (OCR):
+# - Linhas com data: "20/08/2026 - 00:00:00" ou "20/08/2026"
+# - Tipos de transação inline: "CRED PIX CHAVE", "DEB PIX QR COD DIN", "DEB PIX CHAVE"
+# - Favorecido (contraparte) em linha separada ou mesma linha
+# - Valores com sufixo C/D: "10,00 D", "20,00C", "1200 D", "0,72C", "1.621,00 C"
+# - Saldo: "SALDO DIA", "SALDO ANTERIOR" com valores
+# - CPF/CNPJ mascarados em linhas separadas
 def parse_caixa(text: str, bank: str = "caixa", source_file: str = "") -> List[Transaction]:
     transactions: List[Transaction] = []
     lines = [ln.strip() for ln in (text or "").splitlines()]
     context_year = None
-    current_section = None
+    
+    # Detecta ano no cabeçalho (primeiras 20 linhas)
     for line in lines[:20]:
         year_match = re.search(r'(\d{4})', line)
         if year_match:
@@ -1024,50 +1456,172 @@ def parse_caixa(text: str, bank: str = "caixa", source_file: str = "") -> List[T
             if 2020 <= year <= 2030:
                 context_year = year
                 break
+    
+    if context_year is None:
+        context_year = date.today().year
+    
     i = 0
-    while i < len(lines):
+    n = len(lines)
+    pending_favorecido = None
+    pending_cpf_cnpj = None
+    
+    # Regex para valores Caixa (com/sem separador de milhar, com/sem decimais, sufixo C/D opcional)
+    # Captura: 10,00 | 1.234,56 | 8000C | 100,00C  + opcional espaço + C/D
+    # NÃO captura inteiros soltos sem sufixo C/D (evita pegar dia/mês da data como "20" de "20/08/2026")
+    CAIXA_MONEY_RE = re.compile(r'(\d{1,3}(?:\.\d{3})+,\d{2}|\d+,\d{2}|\d+[CD])\s*([CD])?', re.IGNORECASE)
+    # Regex para data no início da linha
+    DATE_RE = re.compile(r'^(\d{2}/\d{2}/\d{4})')
+    # Tipos de transação Caixa (para inferir crédito/débito)
+    CRED_TYPES = ('CRED PIX', 'CREDITO JUROS', 'CORRECAO MONETARIA', 'CRCONVSAQ', 'SALARIO', 'DEPOSITO')
+    DEB_TYPES = ('DEB PIX', 'DEBITO PAGAMENTO', 'SAQUE', 'COMPRA CARTAO', 'TARIFA', 'PAGAMENTO')
+    
+    while i < n:
         line = lines[i]
         i += 1
         if not line:
             continue
+        
         low = line.lower()
-        if 'créditos' in low or ('creditos' in low and 'total' in low):
-            current_section = "E"; continue
-        if 'débitos' in low or ('debitos' in low and 'total' in low):
-            current_section = "S"; continue
-        if line.upper().startswith(('DATA', 'LANÇAMENTO', 'VALOR', 'SALDO', 'PERÍODO')):
+        
+        # PULA LINHAS DE SALDO (não são movimentação)
+        if _is_balance_line(line):
             continue
-        if 'saldo' in low and ('inicial' in low or 'final' in low):
+        
+        # Pula cabeçalhos e rodapés conhecidos
+        if line.upper().startswith(('DATA', 'LANÇAMENTO', 'VALOR', 'SALDO', 'PERÍODO', 'HISTÓRICO', 'COMPLEMENTO', 'FAVORECIDO', 'CPF/CNPJ', 'NR.', 'DOC', 'MÊS', 'CLIENTE', 'CONTA', 'AGÊNCIA', 'HPESSOAL')):
             continue
-        date_match = re.match(r'(\d{2}/\d{2}/\d{4})', line)
+        if 'saldo' in low and ('inicial' in low or 'final' in low or 'anterior' in low or 'dia' in low):
+            continue
+        if 'extrato' in low and ('período' in low or 'cliente' in low):
+            continue
+        if 'caixa' == low or 'caixa econômica' in low or 'cef' == low:
+            continue
+        if low.startswith(('pagina', 'página', 'alô caixa', 'sac caixa', 'ouvidoria', 'pessoas com deficiência')):
+            continue
+        
+        # Captura favorecido (contraparte) - aparece em linha separada após a transação
+        if pending_favorecido is None and not DATE_RE.match(line) and not CAIXA_MONEY_RE.search(line):
+            # Linha que parece nome de favorecido (letras, sem data/valor no início)
+            if re.search(r'[A-Za-zÀ-ÿ]{3,}', line) and not line.isdigit():
+                # Evita capturar lixo OCR
+                if len(line) > 3 and not re.match(r'^[\d\s\.,\-\+CD]+$', line):
+                    pending_favorecido = line
+            continue
+        
+        # Captura CPF/CNPJ mascarado
+        if pending_cpf_cnpj is None and re.search(r'\*\d{3}[\./]\d{3}[\./]', line):
+            pending_cpf_cnpj = line
+            continue
+        
+        # Procura data no início da linha (início de transação)
+        date_match = DATE_RE.match(line)
         if not date_match:
+            # Se temos favorecido pendente mas não achamos data, descarta
+            if pending_favorecido:
+                pending_favorecido = None
+                pending_cpf_cnpj = None
             continue
+        
         date_str = date_match.group(1)
         try:
             parsed_date = date_parser.parse(date_str, dayfirst=True).date()
         except ValueError:
+            pending_favorecido = None
+            pending_cpf_cnpj = None
             continue
-        money_matches = re.findall(r'([-+]?\d{1,3}(?:\.\d{3})*,\d{2})', line)
-        if not money_matches:
+        
+        # Procura valor na mesma linha ou nas próximas 3 linhas
+        amount_str = None
+        amount_suffix = None
+        money_line_idx = -1
+        search_lines = [line] + lines[i:min(i+3, n)]
+        
+        for offset, search_line in enumerate(search_lines):
+            money_match = CAIXA_MONEY_RE.search(search_line)
+            if money_match:
+                amount_str = money_match.group(1)
+                amount_suffix = money_match.group(2)
+                money_line_idx = i + offset - 1  # -1 porque já incrementamos i
+                if offset > 0:
+                    # Consome as linhas usadas
+                    for _ in range(offset):
+                        if i < n:
+                            lines[i] = ""  # Marca como consumida
+                            i += 1
+                break
+        
+        if not amount_str:
+            pending_favorecido = None
+            pending_cpf_cnpj = None
             continue
-        amount_str = money_matches[0]
+        
+        # Normaliza valor monetário
         amount = parse_money_value(amount_str)
+        
+        # Extrai sufixo C/D do valor se não veio no grupo 2 (ex: "8000C" -> suffix="C")
+        if not amount_suffix and amount_str:
+            if amount_str.upper().endswith('C'):
+                amount_suffix = 'C'
+            elif amount_str.upper().endswith('D'):
+                amount_suffix = 'D'
+        
+        # Determina crédito/débito
         is_credit = None
-        if amount_str.startswith('+'): is_credit = True
-        elif amount_str.startswith('-'): is_credit = False
-        elif current_section == "E": is_credit = True
-        elif current_section == "S": is_credit = False
-        idx = line.find(amount_str)
-        description = line[len(date_str):idx].strip() if idx > 0 else "Lançamento não identificado"
-        if not description:
-            description = "Lançamento não identificado"
+        if amount_suffix:
+            is_credit = amount_suffix.upper() == 'C'
+        else:
+            # Infere pelo tipo de transação na linha
+            search_text = " ".join(search_lines).upper()
+            if any(t in search_text for t in CRED_TYPES):
+                is_credit = True
+            elif any(t in search_text for t in DEB_TYPES):
+                is_credit = False
+            # Se ainda indeterminado, usa heurística do valor (positivo/negativo no original)
+            # Mas OCR do Caixa não costuma por sinal no valor, só sufixo C/D
+        
+        # Constrói descrição
+        desc_parts = []
+        
+        # Tipo de transação (ex: "CRED PIX CHAVE")
+        type_match = re.search(r'\b(CRED|DEB)\s+(PIX\s+\w+(?:\s+\w+)?|PAGAMENTO\s+\w+|SAQUE|COMPRA\s+CARTAO|TARIFA|DEPOSITO|CREDITO\s+JUROS|CORRECAO\s+MONETARIA|CRCONVSAQ)', line, re.IGNORECASE)
+        if type_match:
+            desc_parts.append(type_match.group(0))
+        
+        # Adiciona favorecido se disponível
+        if pending_favorecido:
+            desc_parts.append(pending_favorecido)
+            pending_favorecido = None
+        
+        # Adiciona CPF/CNPJ se disponível
+        if pending_cpf_cnpj:
+            desc_parts.append(f"CPF/CNPJ: {pending_cpf_cnpj}")
+            pending_cpf_cnpj = None
+        
+        # Remove a data e o valor da linha original para pegar resto da descrição
+        remaining = line[len(date_str):]
+        if money_line_idx == i - 1:  # valor na mesma linha
+            val_idx = remaining.find(amount_str)
+            if val_idx >= 0:
+                remaining = remaining[:val_idx]
+        
+        remaining = remaining.strip(" -–|*")
+        if remaining and remaining not in desc_parts:
+            desc_parts.append(remaining)
+        
+        description = " | ".join([p for p in desc_parts if p]) if desc_parts else "Lançamento não identificado"
+        
+        # Ajusta sinal do amount conforme is_credit
         if is_credit is True and amount < 0:
             amount = -amount
+        elif is_credit is False and amount > 0:
+            amount = -amount
+        
         transactions.append(Transaction(
             date=parsed_date, description=description, amount=amount,
             is_credit=is_credit, bank=bank, source_file=source_file,
             needs_review=(is_credit is None),
         ))
+    
     return transactions
 
 # ---------------------------------------------------------------------------

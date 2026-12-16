@@ -25,6 +25,7 @@ RODADA ATUAL (EXTENSIBILIDADE):
 import json
 import logging
 import os
+import re
 import unicodedata
 from typing import Dict, List, Optional, Tuple
 
@@ -132,6 +133,7 @@ _BANK_MARKERS_DEFAULT: List[Tuple[str, Tuple[str, ...]]] = [
         "cef",
         "caixa econômica federal",
         "caixa s.a.",
+        "caixa",  # OCR pode retornar apenas "CAIXA" no cabeçalho
     )),
     ("bb", (
         "banco do brasil",
@@ -397,6 +399,25 @@ def detect_bank(text: str) -> str:
     markers = _get_all_markers()
 
     for bank, bank_markers in markers:
+        # Para o marcador "caixa" (adicionado para OCR que só mostra "CAIXA" no cabeçalho),
+        # usa verificação com fronteira de palavra para evitar falsos positivos
+        # como "caixas eletrônicos" -> "caixaseletronicos".
+        if bank == "caixa" and "caixa" in bank_markers:
+            # Verifica se "caixa" aparece como palavra isolada no texto original (case-insensitive)
+            # Padrão: início de linha, após quebra de página, ou como palavra isolada
+            if re.search(r'(^|\n|\r)\s*caixa\s*($|\n|\r)', text, re.IGNORECASE):
+                return "caixa"
+            # Também verifica no texto normalizado mas com fronteira de palavra simulada
+            # (já que _normalize remove espaços, não podemos usar \b diretamente)
+            # Fallback: verifica se "caixa" aparece no início do texto normalizado (cabeçalho)
+            if norm.startswith("caixa"):
+                return "caixa"
+            # Pula o marcador genérico "caixa" e continua para os marcadores específicos
+            specific_markers = [m for m in bank_markers if m != "caixa"]
+            if any(m in norm for m in specific_markers):
+                return bank
+            continue
+        
         if any(m in norm for m in bank_markers):
             return bank
 

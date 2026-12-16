@@ -334,6 +334,12 @@ def render_footer() -> None:
 def main():
     gemini_ok = gemini_available()
     
+    # Inicializar extraction_mode com valor padrão (Local-First) para evitar UnboundLocalError
+    # O valor será atualizado pelo seletor na sidebar
+    if "extraction_mode" not in st.session_state:
+        st.session_state.extraction_mode = "local"
+    extraction_mode = st.session_state.extraction_mode
+    
     # Hero section (com autoria no topo)
     render_hero_section(extraction_mode, gemini_ok)
     
@@ -363,7 +369,7 @@ def main():
             "Modo de Extração",
             options=list(mode_options.keys()),
             format_func=lambda k: mode_options[k],
-            index=0,
+            index=list(mode_options.keys()).index(st.session_state.extraction_mode),
             help=(
                 "⚡ Local Instantâneo: Pipeline determinístico 100% offline (PyMuPDF/pdfplumber/OCR + parsers). "
                 "Mais rápido, sem dependência de rede, privacidade total.\n\n"
@@ -371,7 +377,10 @@ def main():
                 "(sem camada de texto) E houver GEMINI_API_KEY configurada.\n\n"
                 "🤖 Forçar API Gemini: Tenta Gemini em todos os PDFs. Requer GEMINI_API_KEY válida e consentimento LGPD."
             ),
+            key="extraction_mode_radio",
         )
+        # Sincronizar com session_state
+        st.session_state.extraction_mode = extraction_mode
         
         # Consentimento LGPD para modos que usam Gemini
         consent_gemini = False

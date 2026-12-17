@@ -420,6 +420,109 @@ def _clean_description(line: str, date_str: str, amount_str: str) -> str:
     desc = desc.replace("R$", "")
     return re.sub(r'\s+', ' ', desc).strip(" -–|*")
 
+
+# ===========================================================================
+# PRÉ-PROCESSADOR PARA OCR DO CAIXA (TABELAS COLAPSADAS)
+# ===========================================================================
+def _preprocess_caixa_ocr(text: str) -> str:
+    """
+    Reconstrói linhas de transação a partir do OCR do Caixa onde as colunas
+    da tabela (Data, Histórico, Favorecido, CPF/CNPJ, Valor, Saldo) vêm 
+    colapsadas em uma única linha.
+    
+    Exemplo entrada OCR:
+    "20/08/2026 DEB PIX QR COD DIN Favorecido Nxp Gaming Solutio **895.043/0** 10,00 D 112 C"
+    
+    Saída esperada (linhas separadas por \n):
+    "20/08/2026 DEB PIX QR COD DIN Favorecido Nxp Gaming Solutio 10,00 D"
+    "CPF/CNPJ: **895.043/0**"
+    "Saldo: 112 C"
+    """
+    if not text:
+        return text
+    
+    lines = text.split('\n')
+    processed_lines = []
+    
+    for line in lines:
+        line = line.strip()
+        if not line:
+            continue
+            
+        # Detecta linhas do Caixa com padrão: DATA TIPO HISTÓRICO FAVORECIDO CPF VALOR SALDO
+        # Onde tudo está colapsado
+        # Padrão: DD/MM/YYYY seguido de CRED/DEB/SALDO/PIX etc.
+        caixa_line_pattern = re.match(
+            r'^(\d{2}/\d{2}/\d{4})\s+(.+)$', line
+        )
+        
+        if caixa_line_pattern:
+            date_str = caixa_line_pattern.group(1)
+            rest = caixa_line_pattern.group(2)
+            
+            # Procura por valores monetários com sufixo C/D no final
+            # Padrão: VALOR C/D SALDO C/D
+            # Ex: "10,00 D 112 C" ou "1000 C 500 C"
+            money_saldo_pattern = re.search(
+                r'(\d{1,3}(?:\.\d{3})*,\d{2}|\d+,\d{2}|\d+[CD])\s*([CD])\s+(\d{1,3}(?:\.\d{3})*,\d{2}|\d+,\d{2}|\d+[CD])\s*([CD])\s*$',
+                rest, re.IGNORECASE
+            )
+            
+            if money_saldo_pattern:
+                # Tem valor e saldo no final - separa
+                valor_str = money_saldo_pattern.group(1)
+                valor_suffix = money_saldo_pattern.group(2)
+                saldo_str = money_saldo_pattern.group(3)
+                saldo_suffix = money_saldo_pattern.group(4)
+                
+                # Remove valor e saldo do resto
+                desc_part = rest[:money_saldo_pattern.start()].strip()
+                
+                # Extrai CPF/CNPJ se presente (padrão **XXX.XXX/0**)
+                cpf_match = re.search(r'(\*\*\d{3}[\./]\d{3}[\./]\d{3}/\d\*\*)', desc_part)
+                cpf_str = ""
+                if cpf_match:
+                    cpf_str = f"CPF/CNPJ: {cpf_match.group(1)}"
+                    desc_part = desc_part[:cpf_match.start()].strip()
+                
+                # Reconstrói linha principal da transação
+                main_line = f"{date_str} {desc_part} {valor_str} {valor_suffix}"
+                processed_lines.append(main_line)
+                
+                if cpf_str:
+                    processed_lines.append(cpf_str)
+                processed_lines.append(f"Saldo: {saldo_str} {saldo_suffix}")
+                continue
+            
+            # Padrão alternativo: apenas valor com sufixo (sem saldo explícito no final)
+            money_only_pattern = re.search(
+                r'(\d{1,3}(?:\.\d{3})*,\d{2}|\d+,\d{2}|\d+[CD])\s*([CD])\s*$',
+                rest, re.IGNORECASE
+            )
+            
+            if money_only_pattern:
+                valor_str = money_only_pattern.group(1)
+                valor_suffix = money_only_pattern.group(2)
+                desc_part = rest[:money_only_pattern.start()].strip()
+                
+                # Extrai CPF/CNPJ se presente
+                cpf_match = re.search(r'(\*\*\d{3}[\./]\d{3}[\./]\d{3}/\d\*\*)', desc_part)
+                cpf_str = ""
+                if cpf_match:
+                    cpf_str = f"CPF/CNPJ: {cpf_match.group(1)}"
+                    desc_part = desc_part[:cpf_match.start()].strip()
+                
+                main_line = f"{date_str} {desc_part} {valor_str} {valor_suffix}"
+                processed_lines.append(main_line)
+                if cpf_str:
+                    processed_lines.append(cpf_str)
+                continue
+        
+        # Linha que não casa com o padrão - mantém como está
+        processed_lines.append(line)
+    
+    return '\n'.join(processed_lines)
+
 def _nu_date_from_line(line: str) -> Optional[date]:
     fixed = re.sub(r'(?<=\d)O(?=\d)', '0', line)
     fixed = re.sub(r'O(?=\d)', '0', fixed)
@@ -1569,6 +1672,9 @@ def parse_santander(text: str, bank: str = "santander", source_file: str = "") -
 # - Saldo: "SALDO DIA", "SALDO ANTERIOR" com valores
 # - CPF/CNPJ mascarados em linhas separadas
 def parse_caixa(text: str, bank: str = "caixa", source_file: str = "") -> List[Transaction]:
+    # PRÉ-PROCESSAMENTO: Reconstrói linhas de OCR com tabelas colapsadas
+    text = _preprocess_caixa_ocr(text)
+    
     transactions: List[Transaction] = []
     lines = [ln.strip() for ln in (text or "").splitlines()]
     context_year = None

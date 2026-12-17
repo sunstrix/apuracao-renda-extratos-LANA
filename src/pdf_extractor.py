@@ -369,6 +369,7 @@ def _pages_readable(pages_text: List[str]) -> bool:
     1. Checagem de '(cid:)' (pdfplumber);
     2. Gate duplo vogais + palavras reais (pega o mojibake silencioso do
        PyMuPDF, que NÃO emite '(cid:)').
+    3. NORMALIZAÇÃO PRÉ-GATE para textos OCR com tabelas colapsadas (ex: Caixa).
     """
     total_text = "\n".join(pages_text or [])
     if not total_text.strip():
@@ -386,10 +387,14 @@ def _pages_readable(pages_text: List[str]) -> bool:
             )
             return False
 
-    # Gate 2+3: vogais E palavras reais
-    garbled, detail = _looks_like_garbled_text(total_text)
+    # NOVO: Normaliza texto ANTES do gate de vogais/palavras para lidar com OCR de tabelas colapsadas
+    # (ex: Caixa onde Data/Histórico/Favorecido/CPF/Valor/Saldo vêm tudo na mesma linha)
+    normalized_text = normalize_ocr_text(total_text)
+
+    # Gate 2+3: vogais E palavras reais (no texto normalizado)
+    garbled, detail = _looks_like_garbled_text(normalized_text)
     if garbled:
-        logger.warning("Gate de legibilidade REPROVOU: %s", detail)
+        logger.warning("Gate de legibilidade REPROVOU (após normalização): %s", detail)
         return False
 
     logger.info("Gate de legibilidade APROVOU: %s", detail)

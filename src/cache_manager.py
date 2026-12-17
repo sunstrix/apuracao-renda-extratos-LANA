@@ -48,14 +48,14 @@ def _compute_config_hash() -> str:
         return "config_error"
 
 
-def _get_cache_key(pdf_bytes: bytes) -> str:
+def _get_cache_key(pdf_bytes: bytes, mode: str = "local") -> str:
     """
-    Gera chave de cache única combinando hash do PDF + hash da config + versão do parser.
-    Formato: {pdf_hash[:16]}_{config_hash}_{parser_version}
+    Gera chave de cache única combinando hash do PDF + hash da config + versão do parser + modo.
+    Formato: {pdf_hash[:16]}_{config_hash}_{parser_version}_{mode}
     """
     pdf_hash = _compute_file_hash(pdf_bytes)[:16]
     config_hash = _compute_config_hash()
-    return f"{pdf_hash}_{config_hash}_{PARSER_VERSION}"
+    return f"{pdf_hash}_{config_hash}_{PARSER_VERSION}_{mode}"
 
 
 def _get_cache_path(cache_key: str) -> Path:
@@ -63,7 +63,7 @@ def _get_cache_path(cache_key: str) -> Path:
     return CACHE_DIR / f"{cache_key}.pkl"
 
 
-def save_to_cache(pdf_bytes: bytes, transactions: List[Transaction], bank: str, holder: Optional[str], source_name: str) -> bool:
+def save_to_cache(pdf_bytes: bytes, transactions: List[Transaction], bank: str, holder: Optional[str], source_name: str, mode: str = "local") -> bool:
     """
     Salva resultado da extração no cache.
     
@@ -73,12 +73,18 @@ def save_to_cache(pdf_bytes: bytes, transactions: List[Transaction], bank: str, 
         bank: Banco detectado
         holder: Nome do titular (pode ser None)
         source_name: Nome do arquivo fonte
+        mode: Modo de extração ("local" ou "gemini")
         
     Returns:
         True se salvou com sucesso, False caso contrário
     """
+    # Não salva cache vazio (0 transações)
+    if not transactions or len(transactions) == 0:
+        logger.debug(f"Não salvando cache vazio para {source_name} (modo: {mode})")
+        return False
+        
     try:
-        cache_key = _get_cache_key(pdf_bytes)
+        cache_key = _get_cache_key(pdf_bytes, mode)
         cache_path = _get_cache_path(cache_key)
         
         cache_data = {
@@ -89,30 +95,32 @@ def save_to_cache(pdf_bytes: bytes, transactions: List[Transaction], bank: str, 
             "cached_at": datetime.now().isoformat(),
             "cache_version": "1.0",
             "parser_version": PARSER_VERSION,
+            "mode": mode,
         }
         
         with open(cache_path, "wb") as f:
             pickle.dump(cache_data, f, protocol=pickle.HIGHEST_PROTOCOL)
             
-        logger.debug(f"Cache salvo: {cache_key} ({len(transactions)} transações)")
+        logger.debug(f"Cache salvo: {cache_key} ({len(transactions)} transações, modo: {mode})")
         return True
     except Exception as e:
         logger.warning(f"Falha ao salvar cache: {e}")
         return False
 
 
-def load_from_cache(pdf_bytes: bytes) -> Optional[Tuple[List[Transaction], str, Optional[str], str]]:
+def load_from_cache(pdf_bytes: bytes, mode: str = "local") -> Optional[Tuple[List[Transaction], str, Optional[str], str]]:
     """
     Carrega resultado da extração do cache.
     
     Args:
         pdf_bytes: Bytes do PDF para buscar no cache
+        mode: Modo de extração ("local" ou "gemini")
         
     Returns:
         Tupla (transactions, bank, holder, source_name) ou None se cache miss
     """
     try:
-        cache_key = _get_cache_key(pdf_bytes)
+        cache_key = _get_cache_key(pdf_bytes, mode)
         cache_path = _get_cache_path(cache_key)
         
         if not cache_path.exists():
@@ -140,6 +148,12 @@ def load_from_cache(pdf_bytes: bytes) -> Optional[Tuple[List[Transaction], str, 
             cache_path.unlink(missing_ok=True)
             return None
             
+        # Verifica modo - invalida se modo diferente
+        if cache_data.get("mode") != mode:
+            logger.info(f"Cache invalidado por mudança de modo: {cache_data.get('mode')} -> {mode}")
+            cache_path.unlink(missing_ok=True)
+            return None
+            
         transactions = cache_data["transactions"]
         bank = cache_data["bank"]
         holder = cache_data["holder"]
@@ -150,7 +164,7 @@ def load_from_cache(pdf_bytes: bytes) -> Optional[Tuple[List[Transaction], str, 
             cache_path.unlink(missing_ok=True)
             return None
             
-        logger.info(f"Cache hit: {cache_key} ({len(transactions)} transações)")
+        logger.info(f"Cache hit: {cache_key} ({len(transactions)} transações, modo: {mode})")
         return (transactions, bank, holder, source_name)
         
     except Exception as e:

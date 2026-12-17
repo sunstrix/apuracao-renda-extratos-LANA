@@ -153,7 +153,7 @@ def _process_single_pdf(uploaded_file, mode: str = "local", gemini_ok: bool = Fa
     pdf_bytes = uploaded_file.read()
     
     # --- Cache persistente SHA-256 ---
-    cached = load_from_cache(pdf_bytes)
+    cached = load_from_cache(pdf_bytes, mode=mode)
     if cached is not None:
         txs, bank, holder, source_name = cached
         elapsed = time.perf_counter() - start_time
@@ -194,8 +194,8 @@ def _process_single_pdf(uploaded_file, mode: str = "local", gemini_ok: bool = Fa
                 info_gemini["used"] = True
                 info_gemini["mismatches"] = mismatches
                 elapsed = time.perf_counter() - start_time
-                # Salva no cache
-                save_to_cache(pdf_bytes, txs, bank, holder, uploaded_file.name)
+                # Salva no cache (inclui modo para separar cache local vs gemini)
+                save_to_cache(pdf_bytes, txs, bank, holder, uploaded_file.name, mode="gemini")
                 return (uploaded_file.name, True, txs, bank, holder, None, info_gemini, elapsed, "gemini")
             logger.warning(
                 "Gemini retornou 0 transações para %s; usando fallback local.",
@@ -228,8 +228,8 @@ def _process_single_pdf(uploaded_file, mode: str = "local", gemini_ok: bool = Fa
             detected_holder = try_detect_holder_name(pages)
             
         elapsed = time.perf_counter() - start_time
-        # Salva no cache
-        save_to_cache(pdf_bytes, txs, bank, detected_holder, uploaded_file.name)
+        # Salva no cache (inclui modo para separar cache local vs gemini)
+        save_to_cache(pdf_bytes, txs, bank, detected_holder, uploaded_file.name, mode="local")
         return (uploaded_file.name, True, txs, bank, detected_holder, None, info_gemini, elapsed, "local")
     except Exception as e:
         elapsed = time.perf_counter() - start_time
@@ -266,6 +266,8 @@ def build_review_dataframe(raw) -> pd.DataFrame:
 # ---------------------------------------------------------------------------
 def render_hero_section(extraction_mode: str = "local", gemini_ok: bool = False) -> None:
     """Renderiza o cabeçalho hero com logo SVG, título, autoria e badge de status."""
+    import textwrap
+    
     mode_badges = {
         "local": ("badge-info", "⚡ Modo Local Instantâneo", ""),
         "hybrid": ("badge-success" if gemini_ok else "badge-warning", "🧠 Modo Híbrido", '<span class="badge-dot"></span>' if gemini_ok else ""),
@@ -273,8 +275,7 @@ def render_hero_section(extraction_mode: str = "local", gemini_ok: bool = False)
     }
     badge_class, badge_text, badge_dot = mode_badges.get(extraction_mode, ("badge-info", "Modo Local", ""))
     
-    st.markdown(
-        f"""
+    html = textwrap.dedent(f"""
         <div class="app-header">
             <div class="app-header-content">
                 <div class="app-header-icon" aria-label="Ícone da aplicação">
@@ -293,17 +294,15 @@ def render_hero_section(extraction_mode: str = "local", gemini_ok: bool = False)
                 {badge_text}
             </div>
         </div>
-        """,
-        unsafe_allow_html=True,
-    )
+    """).strip()
+    
+    st.markdown(html, unsafe_allow_html=True)
 
-# ---------------------------------------------------------------------------
-# FOOTER (Autoria + Links)
-# ---------------------------------------------------------------------------
 def render_footer() -> None:
     """Renderiza o rodapé com autoria e links para GitHub/README."""
-    st.markdown(
-        """
+    import textwrap
+    
+    html = textwrap.dedent("""
         <div class="app-footer">
             <div class="app-footer-content">
                 <p class="app-footer-author">Desenvolvido por Lana Gleizi Vieira Paes</p>
@@ -327,9 +326,9 @@ def render_footer() -> None:
                 </div>
             </div>
         </div>
-        """,
-        unsafe_allow_html=True,
-    )
+    """).strip()
+    
+    st.markdown(html, unsafe_allow_html=True)
 
 def main():
     gemini_ok = gemini_available()

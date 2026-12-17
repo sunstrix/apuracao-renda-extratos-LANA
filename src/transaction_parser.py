@@ -286,11 +286,40 @@ def _infer_credit(line: str, amount_str: str) -> Optional[bool]:
     return None
 
 def _build_date(date_str: str, is_short: bool, context_year: Optional[int]) -> Optional[date]:
+    """
+    Constrói data a partir de string, lidando com anos inválidos do OCR.
+    Se o ano for inválido (< 2018 ou > 2027), tenta inferir o ano correto.
+    """
     try:
         if is_short:
             year = context_year or date.today().year
             return date_parser.parse(f"{date_str}/{year}", dayfirst=True).date()
-        return date_parser.parse(date_str, dayfirst=True).date()
+        
+        parsed_date = date_parser.parse(date_str, dayfirst=True).date()
+        
+        # Validação de ano: se ano inválido (< 2018 ou > 2027), tenta corrigir
+        if parsed_date.year < 2018 or parsed_date.year > 2027:
+            # Tenta inferir ano do contexto ou usa ano atual
+            inferred_year = context_year or date.today().year
+            if 2018 <= inferred_year <= 2027:
+                try:
+                    # Reconstrói a data com o ano inferido
+                    day = parsed_date.day
+                    month = parsed_date.month
+                    return date(inferred_year, month, day)
+                except ValueError:
+                    pass  # Se falhar, tenta outras abordagens
+            
+            # Se ainda inválido, usa ano atual como fallback
+            if parsed_date.year < 2018 or parsed_date.year > 2027:
+                inferred_year = context_year or date.today().year
+                if 2018 <= inferred_year <= 2027:
+                    try:
+                        return date(inferred_year, parsed_date.month, parsed_date.day)
+                    except ValueError:
+                        pass
+        
+        return parsed_date
     except (ValueError, OverflowError):
         return None
 
@@ -336,6 +365,51 @@ def normalize_ocr_text(text: str) -> str:
     text = re.sub(r'\s+', ' ', text).strip()
     
     return text
+
+
+def validate_and_fix_date(date_str: str, is_short: bool, context_year: Optional[int]) -> Tuple[Optional[date], Optional[str]]:
+    """
+    Valida e corrige data extraída do OCR.
+    
+    Retorna tupla: (data_corrigida, aviso) onde aviso é None se não houver problema,
+    ou uma string de aviso se a data foi corrigida.
+    """
+    try:
+        if is_short:
+            year = context_year or date.today().year
+            parsed_date = date_parser.parse(f"{date_str}/{year}", dayfirst=True).date()
+        else:
+            parsed_date = date_parser.parse(date_str, dayfirst=True).date()
+        
+        # Validação de ano: se ano inválido (< 2018 ou > 2027), tenta corrigir
+        if parsed_date.year < 2018 or parsed_date.year > 2027:
+            # Tenta inferir ano do contexto ou usa ano atual
+            inferred_year = context_year or date.today().year
+            if 2018 <= inferred_year <= 2027:
+                try:
+                    # Reconstrói a data com o ano inferido
+                    day = parsed_date.day
+                    month = parsed_date.month
+                    corrected_date = date(inferred_year, month, day)
+                    warning = f"Data corrigida: ano {parsed_date.year} -> {inferred_year} (original: {date_str})"
+                    return corrected_date, warning
+                except ValueError:
+                    pass
+            
+            # Se ainda inválido, usa ano atual como fallback
+            if parsed_date.year < 2018 or parsed_date.year > 2027:
+                inferred_year = context_year or date.today().year
+                if 2018 <= inferred_year <= 2027:
+                    try:
+                        corrected_date = date(inferred_year, parsed_date.month, parsed_date.day)
+                        warning = f"Data corrigida: ano {parsed_date.year} -> {inferred_year} (original: {date_str})"
+                        return corrected_date, warning
+                    except ValueError:
+                        pass
+        
+        return parsed_date, None
+    except (ValueError, OverflowError):
+        return None, "Data inválida"
 
 def _clean_description(line: str, date_str: str, amount_str: str) -> str:
     desc = line
@@ -448,10 +522,12 @@ def _parse_generic_lines(text: str, bank: str, source_file: str, use_suffix: boo
             i += 1
             continue
             
-        parsed_date = _build_date(date_str, is_short, context_year)
+        parsed_date, date_warning = validate_and_fix_date(date_str, is_short, context_year)
         if parsed_date is None:
             i += 1
             continue
+        if date_warning:
+            logger.warning(f"Data corrigida na linha: {date_warning}")
             
         description = _clean_description(line, date_str, amount_str if consumed_until == i else "")
         if consumed_until > i:
@@ -604,9 +680,11 @@ def parse_generic_br(text: str, bank: str = "generic", source_file: str = "") ->
         if not amount_str:
             continue
         
-        parsed_date = _build_date(date_str, is_short, context_year)
+        parsed_date, date_warning = validate_and_fix_date(date_str, is_short, context_year)
         if parsed_date is None:
             continue
+        if date_warning:
+            logger.warning(f"Data corrigida na linha: {date_warning}")
         
         # Extrai descrição (tudo entre data e valor)
         val_idx = line.find(amount_str)

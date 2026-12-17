@@ -579,5 +579,162 @@ class TestHeroBannerHTML:
                     assert not line.startswith('    '), f"Indentação de 4+ espaços no modo {mode}"
 
 
+class TestIncomeCalculator:
+    """Testa o cálculo de métricas, especialmente Média Meses Completos."""
+
+    def test_media_meses_completos_only_complete_months(self):
+        """BUG FIX: Média Meses Completos deve somar APENAS totais de meses com >20 dias.
+        
+        Cenário: 5 meses, mas apenas 3 têm >20 dias cobertos (baseado no spread de datas das transações).
+        A regra usa o spread entre primeira e última transação do mês como proxy de cobertura.
+        """
+        from src.income_calculator import calculate_income_metrics
+        from src.transaction_parser import Transaction
+        
+        # 5 meses: 01, 02, 03, 04, 05/2026
+        # Apenas 02, 03, 05 têm >20 dias de spread (01 tem 6 dias, 04 tem 1 dia)
+        txs = [
+            # Janeiro (apenas 6 dias de spread - NÃO completo)
+            Transaction(date=date(2026, 1, 5), description="JAN 1", amount=Decimal("1000.00"), is_credit=True, bank="test", source_file="t.pdf"),
+            Transaction(date=date(2026, 1, 10), description="JAN 2", amount=Decimal("500.00"), is_credit=True, bank="test", source_file="t.pdf"),
+            # Fevereiro (24 dias de spread - completo)
+            Transaction(date=date(2026, 2, 5), description="FEV 1", amount=Decimal("2000.00"), is_credit=True, bank="test", source_file="t.pdf"),
+            Transaction(date=date(2026, 2, 28), description="FEV 2", amount=Decimal("1000.00"), is_credit=True, bank="test", source_file="t.pdf"),
+            # Março (31 dias - completo)
+            Transaction(date=date(2026, 3, 1), description="MAR 1", amount=Decimal("1500.00"), is_credit=True, bank="test", source_file="t.pdf"),
+            Transaction(date=date(2026, 3, 31), description="MAR 2", amount=Decimal("2000.00"), is_credit=True, bank="test", source_file="t.pdf"),
+            # Abril (apenas 1 dia de spread - NÃO completo, apenas 1 transação)
+            Transaction(date=date(2026, 4, 2), description="ABR 1", amount=Decimal("3000.00"), is_credit=True, bank="test", source_file="t.pdf"),
+            # Maio (31 dias - completo)
+            Transaction(date=date(2026, 5, 1), description="MAI 1", amount=Decimal("2500.00"), is_credit=True, bank="test", source_file="t.pdf"),
+            Transaction(date=date(2026, 5, 31), description="MAI 2", amount=Decimal("3000.00"), is_credit=True, bank="test", source_file="t.pdf"),
+        ]
+        
+        metrics = calculate_income_metrics(txs, holder_name="Teste")
+        
+        # Total geral = 1000+500+2000+1000+1500+2000+3000+2500+3000 = 16500
+        assert metrics["total_geral"] == Decimal("16500.00")
+        
+        # Meses completos: Fev (3000), Mar (3500), Mai (5500) = 12000
+        # Média meses completos = 12000 / 3 = 4000
+        expected_media_completos = Decimal("4000.00")
+        assert metrics["media_meses_completos"] == expected_media_completos, \
+            f"Esperado {expected_media_completos}, obtido {metrics['media_meses_completos']}"
+        
+        # Média mensal geral = 16500 / 5 = 3300 (todos os 5 meses)
+        assert metrics["media_mensal_geral"] == Decimal("3300.00")
+        
+        # Verifica resumo mensal
+        resumo = metrics["resumo_mensal"]
+        assert len(resumo) == 5
+        fev = next(r for r in resumo if r["month_label"] == "02/2026")
+        assert fev["dias_cobertos"] > 20
+        assert fev["total_valido"] == Decimal("3000.00")
+
+
+class TestFormatCurrency:
+    """Testa formatação consistente de moeda (R$ 1.234,56 / -R$ 10,00)."""
+
+    @pytest.fixture(autouse=True)
+    def _check_reportlab(self):
+        """Pula testes se reportlab não estiver disponível."""
+        try:
+            import reportlab  # noqa: F401
+        except ImportError:
+            pytest.skip("reportlab não instalado")
+
+    def test_format_currency_positive(self):
+        from src.report_generator import format_currency
+        from decimal import Decimal
+        
+        assert format_currency(Decimal("200.00")) == "R$ 200,00"
+        assert format_currency(Decimal("1234.56")) == "R$ 1.234,56"
+        assert format_currency(Decimal("1000000.00")) == "R$ 1.000.000,00"
+
+    def test_format_currency_negative(self):
+        from src.report_generator import format_currency
+        from decimal import Decimal
+        
+        assert format_currency(Decimal("-10.00")) == "-R$ 10,00"
+        assert format_currency(Decimal("-1234.56")) == "-R$ 1.234,56"
+        assert format_currency(Decimal("-1000000.00")) == "-R$ 1.000.000,00"
+
+    def test_format_currency_zero(self):
+        from src.report_generator import format_currency
+        from decimal import Decimal
+        
+        assert format_currency(Decimal("0.00")) == "R$ 0,00"
+
+    def test_brl_function_consistency(self):
+        """Verifica se app.brl e report_generator.format_currency são consistentes."""
+        from app import brl
+        from src.report_generator import format_currency
+        from decimal import Decimal
+        
+        test_values = [Decimal("200.00"), Decimal("-10.00"), Decimal("1234.56"), Decimal("0.00")]
+        for v in test_values:
+            assert brl(v) == format_currency(v), f"Inconsistência para {v}: brl={brl(v)} vs format_currency={format_currency(v)}"
+
+
+class TestCaixaParserImprovements:
+    """Testa melhorias no parser Caixa (headers, valor vs saldo, zero values)."""
+
+    def test_caixa_skip_month_headers(self):
+        """Headers 'Mês até dd/mm/aaaa' devem ser ignorados."""
+        from src.transaction_parser import parse_caixa
+        from decimal import Decimal
+        
+        text = """Fevereiro até 28/02/2026
+20/02/2026 PIX RECEBIDO TESTE 100,00 C
+Abril até 28/04/2026
+20/04/2026 PIX ENVIADO TESTE 50,00 D"""
+        txs = parse_caixa(text, bank="caixa", source_file="caixa.pdf")
+        # Apenas as 2 transações reais
+        assert len(txs) == 2
+        assert txs[0].amount == Decimal("100.00")
+        assert txs[1].amount == Decimal("-50.00")
+
+    def test_caixa_skip_pipe_headers(self):
+        """Headers 'Mês | até dd/mm/aaaa' devem ser ignorados."""
+        from src.transaction_parser import parse_caixa
+        from decimal import Decimal
+        
+        text = """Agosto | até 21/08/2026
+20/08/2026 PIX RECEBIDO TESTE 100,00 C"""
+        txs = parse_caixa(text, bank="caixa", source_file="caixa.pdf")
+        assert len(txs) == 1
+        assert txs[0].amount == Decimal("100.00")
+
+    def test_caixa_zero_value_ignored(self):
+        """Linhas de saldo com valor 0,00 devem ser ignoradas."""
+        from src.transaction_parser import parse_caixa
+        from decimal import Decimal
+        
+        text = """SALDO DIA
+20/08/2026 SALDO DIA 0,00 C 100,00 C
+20/08/2026 PIX RECEBIDO TESTE 100,00 C"""
+        txs = parse_caixa(text, bank="caixa", source_file="caixa.pdf")
+        # Apenas a transação real
+        assert len(txs) == 1
+        assert txs[0].amount == Decimal("100.00")
+        assert txs[0].is_credit is True
+
+    def test_caixa_valor_vs_saldo_correct(self):
+        """Deve pegar o VALOR da transação (penúltimo), não o SALDO (último).
+        
+        Exemplo real: 'Gdsp Technology Lt ... 40,00 ... 55,46'
+        Valor da transação = 40,00 (penúltimo)
+        Saldo = 55,46 (último)
+        """
+        from src.transaction_parser import parse_caixa
+        from decimal import Decimal
+        
+        text = "20/08/2026 Gdsp Technology Lt 40,00 55,46"
+        txs = parse_caixa(text, bank="caixa", source_file="caixa.pdf")
+        assert len(txs) == 1
+        # Deve pegar 40,00 (valor da transação), não 55,46 (saldo)
+        assert txs[0].amount == Decimal("40.00")
+
+
 if __name__ == "__main__":
     pytest.main([__file__, "-v"])

@@ -119,14 +119,17 @@ def _to_decimal(value) -> Decimal:
 
 def format_currency(value) -> str:
     """
-    Formata valor monetário em R$ com separadores pt-BR.
+    Formata valor monetário em R$ com separadores pt-BR (R$ 1.234,56 / -R$ 10,00).
     Compatível com Decimal, float e int.
     BUG 3 FIX: Usa _to_decimal() como camada de defesa contra tipos inválidos.
     """
     v = _to_decimal(value)
-    # Formata com 2 casas decimais e separadores pt-BR
-    formatted = f"{v:,.2f}"
-    return f"R$ {formatted}".replace(",", "X").replace(".", ",").replace("X", ".")
+    # Formata com 2 casas decimais - usa formatação manual para controle total
+    sign = '-' if v < 0 else ''
+    abs_v = abs(v)
+    # Formata com separador de milhar (.) e decimal (,)
+    formatted = f"{abs_v:,.2f}".replace(",", "X").replace(".", ",").replace("X", ".")
+    return f"{sign}R$ {formatted}"
 
 def format_date(date_obj) -> str:
     return date_obj.strftime("%d/%m/%Y")

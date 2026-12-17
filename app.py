@@ -94,7 +94,7 @@ HOLDER_EXCLUSION_KEYWORDS = re.compile(
 
 def brl(value) -> str:
     """
-    Formata valor monetário em R$ com separadores pt-BR.
+    Formata valor monetário em R$ com separadores pt-BR (R$ 1.234,56 / -R$ 10,00).
     BUG 3 FIX: Suporta Decimal nativamente (sem conversão para float).
     """
     try:
@@ -104,9 +104,12 @@ def brl(value) -> str:
             v = Decimal(str(value))
     except (InvalidOperation, ValueError, TypeError):
         v = Decimal('0.00')
-    # Formata com 2 casas decimais e separadores pt-BR
-    formatted = f"{v:,.2f}"
-    return f"R$ {formatted}".replace(",", "X").replace(".", ",").replace("X", ".")
+    # Formata com 2 casas decimais - usa formatação manual para controle total
+    sign = '-' if v < 0 else ''
+    abs_v = abs(v)
+    # Formata com separador de milhar (.) e decimal (,)
+    formatted = f"{abs_v:,.2f}".replace(",", "X").replace(".", ",").replace("X", ".")
+    return f"{sign}R$ {formatted}"
 
 def try_detect_holder_name(text_pages) -> str:
     """

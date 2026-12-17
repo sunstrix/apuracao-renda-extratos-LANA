@@ -165,8 +165,31 @@ def _holder_matches(holder_name: str, description: str) -> bool:
       
     Isso exclui "DAVI HERCULANO E SILVA" (3 acertos) mas NÃO exclui
     "ELIANE HERCULANO DE ANDRADE" (apenas 1 acerto: "herculano").
+    
+    PROTEÇÃO: Se o holder_name for um fallback genérico (ex: "Titular Não Identificado",
+    "Titular Nao Identificado", vazio, None), NUNCA dispara a regra de mesma titularidade.
     """
+    if not holder_name:
+        return False
+    
+    # Lista de nomes fallback que NUNCA devem disparar a regra de mesma titularidade
+    FALLBACK_HOLDER_NAMES = frozenset({
+        "titular nao identificado",
+        "titular não identificado",
+        "titular nao informado",
+        "titular não informado",
+        "titular desconhecido",
+        "nao identificado",
+        "não identificado",
+        "não informado",
+        "unknown",
+        "not identified",
+    })
+    
     norm_holder = normalize_text(holder_name)
+    if norm_holder in FALLBACK_HOLDER_NAMES:
+        return False
+    
     norm_desc = normalize_text(description)
     
     if not norm_holder or not norm_desc:

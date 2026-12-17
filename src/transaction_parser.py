@@ -87,6 +87,13 @@ SKIP_LINE_PREFIXES = (
     "DATA ", "HISTORICO ", "HISTÓRICO ", "LANCAMENTO ", "LANÇAMENTO ",
     "MOVIMENTACAO ", "MOVIMENTAÇÃO ", "CLIENTE ", "ENDERECO ", "ENDEREÇO ",
     "VALORES EM R$ ",
+    # Cabeçalhos de período comuns em extratos Caixa/Banco do Brasil/etc.
+    "JANEIRO ATÉ ", "FEVEREIRO ATÉ ", "MARÇO ATÉ ", "ABRIL ATÉ ", "MAIO ATÉ ", "JUNHO ATÉ ",
+    "JULHO ATÉ ", "AGOSTO ATÉ ", "SETEMBRO ATÉ ", "OUTUBRO ATÉ ", "NOVEMBRO ATÉ ", "DEZEMBRO ATÉ ",
+    "JAN ATÉ ", "FEV ATÉ ", "MAR ATÉ ", "ABR ATÉ ", "MAI ATÉ ", "JUN ATÉ ",
+    "JUL ATÉ ", "AGO ATÉ ", "SET ATÉ ", "OUT ATÉ ", "NOV ATÉ ", "DEZ ATÉ ",
+    "JANEIRO | ATÉ ", "FEVEREIRO | ATÉ ", "MARÇO | ATÉ ", "ABRIL | ATÉ ", "MAIO | ATÉ ", "JUNHO | ATÉ ",
+    "JULHO | ATÉ ", "AGOSTO | ATÉ ", "SETEMBRO | ATÉ ", "OUTUBRO | ATÉ ", "NOVEMBRO | ATÉ ", "DEZEMBRO | ATÉ ",
 )
 
 # Keywords anti-lixo (para o fallback genérico NÃO capturar linhas de tabelas informativas)
@@ -136,6 +143,12 @@ def _is_balance_line(text: str) -> bool:
     for kw in BALANCE_KEYWORDS:
         if kw in upper:
             return True
+    # Captura linhas como "SALDO DIA 0,00 C 112 C" ou "SALDO EM 30/09 1.234,56"
+    if re.search(r'SALDO\s+(DIA|EM|ANTERIOR|FINAL|INICIAL|DISPONIVEL|TOTAL|CREDOR|DEVEDOR)\b', upper):
+        return True
+    # Captura "000000 — SALDODIA C 100,80 C" (OCR ruim)
+    if re.search(r'\d{6}\s*—?\s*SALDO(DIA)?\b', upper):
+        return True
     return False
 
 def _is_transaction_starter(text: str) -> bool:
@@ -430,6 +443,74 @@ def _clean_description(line: str, date_str: str, amount_str: str) -> str:
 # ===========================================================================
 # PRÉ-PROCESSADOR PARA OCR DO CAIXA (TABELAS COLAPSADAS)
 # ===========================================================================
+# Padrões de cabeçalho/período que devem ser ignorados (não são transações)
+CAIXA_SKIP_PATTERNS = (
+    r'^\s*\w+\s+at[eé]\s+\d{1,2}/\d{1,2}/\d{2,4}',  # "Fevereiro até 28/02/2026", "Abril até 28/04/2026"
+    r'^\s*\w+\s*\|\s*at[eé]\s+\d{1,2}/\d{1,2}/\d{2,4}',  # "Agosto | até 21/08/2026"
+    r'^\s*PER[IÍ]ODO',  # "PERÍODO DOS LANÇAMENTOS"
+    r'^\s*LAN[CÇ]AMENTOS',  # "LANÇAMENTOS"
+    r'^\s*DATA\s+M[ÊE]S',  # "DATA MÊS"
+    r'^\s*CLIENTE',  # "CLIENTE"
+    r'^\s*CONTA',  # "CONTA"
+    r'^\s*AG[ÊE]NCIA',  # "AGÊNCIA"
+    r'^\s*HIST[OÓ]RICO',  # "HISTÓRICO"
+    r'^\s*FAVORECIDO',  # "FAVORECIDO"
+    r'^\s*CPF/CNPJ',  # "CPF/CNPJ"
+    r'^\s*VALOR',  # "VALOR"
+    r'^\s*SALDO',  # "SALDO" (cabeçalho de coluna)
+    r'^\s*NR\.?\s*DOC',  # "NR. DOC" / "Nº DOC"
+    r'^\s*HPESSOAL',  # "HPESSOAL" (rodape)
+    r'^\s*AL[ÔO]\s+CAIXA',  # "ALÔ CAIXA"
+    r'^\s*SAC\s+CAIXA',  # "SAC CAIXA"
+    r'^\s*OUVIDORIA',  # "OUVIDORIA"
+    r'^\s*PESSOAS\s+COM\s+DEFICI[ÊE]NCIA',  # "PESSOAS COM DEFICIÊNCIA"
+    r'^\s*EXTRATO',  # "EXTRATO"
+    r'^\s*SALDO\s+ANTERIOR',  # "SALDO ANTERIOR" (pode vir sozinho no início)
+)
+
+# Compila os padrões de skip
+CAIXA_SKIP_REGEXES = tuple(re.compile(p, re.IGNORECASE) for p in CAIXA_SKIP_PATTERNS)
+
+def _is_caixa_skip_line(line: str) -> bool:
+    """Verifica se a linha é um cabeçalho/período/rodapé que deve ser ignorado no Caixa."""
+    if not line:
+        return True
+    line_stripped = line.strip()
+    if not line_stripped:
+        return True
+    # Ignora linhas que são apenas números (ex: números de documento soltos)
+    if re.fullmatch(r'\d{6,}', line_stripped):
+        return True
+    for regex in CAIXA_SKIP_REGEXES:
+        if regex.search(line_stripped):
+            return True
+    return False
+
+# Padrão para detectar linhas de saldo (SALDO DIA, SALDO ANTERIOR, etc. com valor)
+CAIXA_BALANCE_LINE_PATTERNS = (
+    r'SALDO\s+DIA',
+    r'SALDO\s+ANTERIOR',
+    r'SALDO\s+FINAL',
+    r'SALDO\s+INICIAL',
+    r'SALDO\s+DISPON[IÍ]VEL',
+    r'SALDO\s+TOTAL',
+    r'SALDO\s+EM\s+\d{1,2}/\d{1,2}',
+)
+CAIXA_BALANCE_REGEXES = tuple(re.compile(p, re.IGNORECASE) for p in CAIXA_BALANCE_LINE_PATTERNS)
+
+def _is_caixa_balance_line(line: str) -> bool:
+    """Verifica se a linha é uma linha de saldo (não é movimentação financeira)."""
+    if not line:
+        return False
+    line_upper = line.upper()
+    for regex in CAIXA_BALANCE_REGEXES:
+        if regex.search(line_upper):
+            return True
+    return False
+
+# ===========================================================================
+# PRÉ-PROCESSADOR PARA OCR DO CAIXA (TABELAS COLAPSADAS)
+# ===========================================================================
 def _preprocess_caixa_ocr(text: str) -> str:
     """
     Reconstrói linhas de transação a partir do OCR do Caixa onde as colunas
@@ -453,6 +534,13 @@ def _preprocess_caixa_ocr(text: str) -> str:
     for line in lines:
         line = line.strip()
         if not line:
+            continue
+            
+        # Pula cabeçalhos, rodapés e linhas de saldo
+        if _is_caixa_skip_line(line):
+            continue
+        if _is_caixa_balance_line(line):
+            # Linhas de saldo (ex: "SALDO DIA 0,00 C 112 C") não são transações
             continue
             
         # Detecta linhas do Caixa com padrão: DATA TIPO HISTÓRICO FAVORECIDO CPF VALOR SALDO

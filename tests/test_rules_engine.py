@@ -84,3 +84,48 @@ def test_exclude_with_accents_and_uppercase():
     is_excluded, reason = evaluate_transaction(tx)
     assert is_excluded is True
     assert reason == "Resgate/Rendimento de aplicação financeira"
+
+
+def test_fallback_holder_name_never_triggers_same_ownership():
+    """BUG FIX: Nome de titular fallback (ex: 'Titular Não Identificado') NUNCA deve disparar regra de mesma titularidade.
+    
+    Antes do fix: 'Titular Não Identificado' gerava tokens ['titular', 'nao', 'identificado'] 
+    que casavam com 'Lancamento nao identificado' (2 hits: 'nao', 'identificado').
+    """
+    fallback_names = [
+        "Titular Não Identificado",
+        "Titular Nao Identificado", 
+        "Titular Não Informado",
+        "Titular Nao Informado",
+        "Titular Desconhecido",
+        "Não Identificado",
+        "Nao Identificado",
+        "",
+        None,
+    ]
+    
+    for holder_name in fallback_names:
+        # Transação com descrição que contém "nao identificado" (comum em OCR ruim)
+        tx = Transaction(
+            date=date(2023, 10, 1),
+            description="Lancamento nao identificado",
+            amount=100.00,
+            is_credit=True,
+        )
+        is_excluded, reason = evaluate_transaction(tx, holder_name=holder_name)
+        # NUNCA deve ser excluída por "mesma titularidade" quando holder é fallback
+        assert not (is_excluded and "mesma titularidade" in reason.lower()), \
+            f"Falhou para holder_name={holder_name!r}: {reason}"
+
+
+def test_same_ownership_still_works_for_real_names():
+    """Garante que a regra de mesma titularidade ainda funciona para nomes reais."""
+    tx = Transaction(
+        date=date(2023, 10, 1),
+        description="Transferencia para Maria Silva",
+        amount=100.00,
+        is_credit=True,
+    )
+    is_excluded, reason = evaluate_transaction(tx, holder_name="Maria Silva")
+    assert is_excluded is True
+    assert "mesma titularidade" in reason.lower()

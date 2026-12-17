@@ -267,18 +267,24 @@ def calculate_income_metrics(
     )
 
     # CORREÇÃO CRÍTICA: Média de Meses Completos
-    # Regra: Total Geral / número de meses considerados "completos" (> 20 dias)
-    count_complete_months = 0
+    # Regra: Soma dos totais APENAS dos meses completos (> 20 dias) / número de meses completos
+    complete_months_totals = []
     for month_key, dates in monthly_all_dates.items():
         if not dates:
             continue
         # Calcula dias cobertos (ex: dia 1 ao dia 31 = 31 dias)
         dias = (max(dates) - min(dates)).days + 1
         if dias > 20:
-            count_complete_months += 1
+            # Mês completo: soma o total válido deste mês
+            valid_txs = monthly_valid_data.get(month_key, [])
+            total_mes = sum((t.amount for t in valid_txs), Decimal('0.00'))
+            complete_months_totals.append(total_mes)
 
+    count_complete_months = len(complete_months_totals)
+    total_meses_completos = sum(complete_months_totals, Decimal('0.00'))
+    
     media_meses_completos = (
-        total_geral / count_complete_months
+        total_meses_completos / count_complete_months
         if count_complete_months > 0
         else Decimal('0.00')
     )

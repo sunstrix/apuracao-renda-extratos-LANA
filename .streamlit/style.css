@@ -1,308 +1,1151 @@
 /* ==========================================================================
-   APURAÇÃO DE RENDA - CSS GLOBAL (CORREÇÕES CRÍTICAS DE CONSTRATE/LAYOUT)
+   APURAÇÃO DE RENDA — DESIGN SYSTEM 3D/TACTILE (DARK EXECUTIVO)
+   Streamlit 1.63/1.68 compatível — Sem conflitos, limpo, enxuto
    ========================================================================== */
 
-/* --------------------------------------------------------------------------
-   1. CONTRASTE GLOBAL (CRÍTICO): Texto branco (#FFFFFF) forçado em TODOS
-   os botões primários (fundo #2563EB) e na aba ativa.
-   Inclui elementos internos <p>, <span>, <div> para evitar herança de cor.
-   -------------------------------------------------------------------------- */
+/* ---------------------------------------------------------------------------
+   0. DESIGN TOKENS (CSS Custom Properties) — Fonte única da verdade
+   --------------------------------------------------------------------------- */
+:root {
+  /* Canvas & Camadas de Fundo */
+  --canvas: #070614;
+  --canvas-radial-1: radial-gradient(ellipse 80% 60% at 50% 0%, rgba(46,16,101,0.18) 0%, transparent 70%);
+  --canvas-radial-2: radial-gradient(ellipse 60% 50% at 100% 100%, rgba(12,26,58,0.14) 0%, transparent 65%);
+  --sidebar-bg: #0B0920;
+  --sidebar-border: linear-gradient(180deg, rgba(226,232,240,0.18), rgba(168,85,247,0.12), transparent);
 
-/* Botões primários do Streamlit */
+  /* Superfícies 3D */
+  --plate-gradient: linear-gradient(155deg, #1E183D 0%, #120E28 55%, #0D0A1E 100%);
+  --plate-bevel-top: inset 0 1px 0 rgba(255,255,255,0.14);
+  --plate-bevel-bottom: inset 0 -2px 6px rgba(0,0,0,0.45);
+  --plate-shadow: 0 14px 32px rgba(3,2,12,0.68), 0 0 18px rgba(124,58,237,0.12);
+  --plate-shadow-hover: 0 18px 40px rgba(3,2,12,0.75), 0 0 24px rgba(124,58,237,0.18);
+
+  /* Cavidades (Inputs, Dropzone, Trilhas) */
+  --cavity-bg: #09071A;
+  --cavity-shadow: inset 0 3px 8px rgba(0,0,0,0.55), inset 0 1px 0 rgba(255,255,255,0.04);
+
+  /* Borda Metálica Iridescente / Cromado Violeta (via ::before) */
+  --border-iridescent: linear-gradient(135deg,
+    rgba(226,232,240,0.68) 0%,
+    rgba(56,189,248,0.52) 32%,
+    rgba(168,85,247,0.72) 68%,
+    rgba(241,245,249,0.42) 100%);
+
+  /* Cores Semânticas (Dark Mode AAA) */
+  --credit: #10B981;        --credit-bg: rgba(16,185,129,0.14);   --credit-border: rgba(16,185,129,0.35);
+  --review: #F59E0B;        --review-bg: rgba(245,158,11,0.14);    --review-border: rgba(245,158,11,0.35);
+  --debit: #F43F5E;         --debit-bg: rgba(244,63,94,0.14);      --debit-border: rgba(244,63,94,0.35);
+  --info: #38BDF8;          --info-bg: rgba(56,189,248,0.14);      --info-border: rgba(56,189,248,0.35);
+
+  /* Texto */
+  --text-primary: #F8FAFC;
+  --text-secondary: #A5B4FC;
+  --text-muted: #94A3B8;
+  --text-on-accent: #FFFFFF;
+
+  /* Acentos Primários */
+  --violet: #7C3AED;
+  --indigo: #4F46E5;
+  --electric: #38BDF8;
+  --violet-glow: rgba(124,58,237,0.22);
+  --indigo-glow: rgba(79,70,229,0.22);
+
+  /* Tipografia */
+  --font-ui: 'Plus Jakarta Sans', system-ui, -apple-system, 'Segoe UI', sans-serif;
+  --font-display: 'Sora', system-ui, -apple-system, 'Segoe UI', sans-serif;
+  --font-mono: 'JetBrains Mono', 'Fira Code', ui-monospace, monospace;
+
+  /* Espaçamento & Raio */
+  --radius-sm: 8px;
+  --radius-md: 12px;
+  --radius-lg: 18px;
+  --radius-xl: 24px;
+  --radius-pill: 9999px;
+
+  /* Sombras em Camadas (para botões físicos) */
+  --btn-shadow-rest: 0 4px 14px rgba(3,2,12,0.55), 0 0 0 1px rgba(255,255,255,0.06);
+  --btn-shadow-hover: 0 8px 22px rgba(3,2,12,0.65), 0 0 0 1px rgba(168,85,247,0.28), 0 0 16px rgba(124,58,237,0.15);
+  --btn-shadow-active: inset 0 3px 8px rgba(0,0,0,0.45), 0 2px 4px rgba(0,0,0,0.35);
+
+  /* Transições Suaves (respeita prefers-reduced-motion) */
+  --transition-fast: 120ms cubic-bezier(0.2, 0.8, 0.2, 1);
+  --transition-base: 200ms cubic-bezier(0.2, 0.8, 0.2, 1);
+  --transition-slow: 320ms cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+
+/* ---------------------------------------------------------------------------
+   1. IMPORTAÇÃO DE FONTES (Google Fonts — self-host em produção ideal)
+   --------------------------------------------------------------------------- */
+@import url('https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&family=Sora:wght@600;700;800&display=swap');
+
+/* ---------------------------------------------------------------------------
+   2. RESET GLOBAL & CANVAS
+   --------------------------------------------------------------------------- */
+html, body, [data-testid="stAppViewContainer"] {
+  background: var(--canvas) !important;
+  background-image:
+    var(--canvas-radial-1),
+    var(--canvas-radial-2) !important;
+  color: var(--text-primary) !important;
+  font-family: var(--font-ui) !important;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+/* Garante que o container principal não tenha largura fixa do Streamlit */
+.main .block-container {
+  max-width: 1380px !important;
+  padding-top: 1.5rem !important;
+  padding-bottom: 2.5rem !important;
+}
+
+/* ---------------------------------------------------------------------------
+   3. HEADER NATIVO & SIDEBAR
+   --------------------------------------------------------------------------- */
+header[data-testid="stHeader"] {
+  background: transparent !important;
+  border-bottom: 1px solid rgba(226,232,240,0.04);
+}
+
+/* Botão de expandir/recolher sidebar */
+button[data-testid="stSidebarCollapseButton"],
+button[data-testid="stExpandSidebarButton"] {
+  background: var(--cavity-bg) !important;
+  border: 1px solid rgba(168,85,247,0.22) !important;
+  border-radius: var(--radius-md) !important;
+  box-shadow: var(--cavity-shadow) !important;
+  transition: all var(--transition-base) !important;
+}
+button[data-testid="stSidebarCollapseButton"]:hover,
+button[data-testid="stExpandSidebarButton"]:hover {
+  border-color: var(--electric) !important;
+  box-shadow: var(--cavity-shadow), 0 0 12px var(--indigo-glow) !important;
+}
+
+/* Sidebar como painel executivo */
+section[data-testid="stSidebar"] {
+  background: var(--sidebar-bg) !important;
+  border-right: 1px solid transparent !important;
+}
+section[data-testid="stSidebar"] > div:first-child {
+  background:
+    linear-gradient(180deg, rgba(226,232,240,0.04), transparent 40%),
+    var(--sidebar-bg) !important;
+  border-right: 1px solid transparent !important;
+  position: relative;
+}
+section[data-testid="stSidebar"] > div:first-child::after {
+  content: "";
+  position: absolute;
+  top: 0; right: 0; bottom: 0; width: 1px;
+  background: var(--sidebar-border);
+  pointer-events: none;
+}
+
+/* Títulos e textos na sidebar */
+section[data-testid="stSidebar"] h1,
+section[data-testid="stSidebar"] h2,
+section[data-testid="stSidebar"] h3,
+section[data-testid="stSidebar"] .stMarkdown,
+section[data-testid="stSidebar"] label,
+section[data-testid="stSidebar"] .stCaption {
+  color: var(--text-primary) !important;
+}
+
+/* ---------------------------------------------------------------------------
+   4. PLACA 3D BASE (Cards, Containers, Expanders, KPIs)
+   --------------------------------------------------------------------------- */
+.plate-3d,
+.stExpander,
+[data-testid="stMetric"],
+.stForm,
+.stAlert,
+.stStatusWidget {
+  background: var(--plate-gradient) !important;
+  border-radius: var(--radius-lg) !important;
+  border: 1px solid transparent !important;
+  box-shadow:
+    var(--plate-bevel-top),
+    var(--plate-bevel-bottom),
+    var(--plate-shadow) !important;
+  position: relative;
+  overflow: hidden;
+  transition: box-shadow var(--transition-base), transform var(--transition-fast) !important;
+}
+
+/* Borda iridescente via pseudo-elemento (evita conflitos com border-radius) */
+.plate-3d::before,
+.stExpander::before,
+[data-testid="stMetric"]::before,
+.stForm::before {
+  content: "";
+  position: absolute;
+  inset: -1px;
+  border-radius: inherit;
+  background: var(--border-iridescent);
+  -webkit-mask:
+    linear-gradient(#fff 0 0) padding-box,
+    linear-gradient(#fff 0 0) border-box;
+  mask:
+    linear-gradient(#fff 0 0) padding-box,
+    linear-gradient(#fff 0 0) border-box;
+  -webkit-mask-composite: xor;
+  mask-composite: exclude;
+  opacity: 0.55;
+  pointer-events: none;
+  z-index: -1;
+}
+
+.plate-3d:hover,
+.stExpander:hover,
+[data-testid="stMetric"]:hover {
+  box-shadow:
+    var(--plate-bevel-top),
+    var(--plate-bevel-bottom),
+    var(--plate-shadow-hover) !important;
+}
+
+/* Remove borda padrão do stMetric para usar nossa placa 3D */
+[data-testid="stMetric"] {
+  border: none !important;
+  padding: 1.25rem 1.5rem !important;
+}
+[data-testid="stMetricLabel"] {
+  font-family: var(--font-ui) !important;
+  font-size: 0.8125rem !important;
+  font-weight: 500 !important;
+  color: var(--text-secondary) !important;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+[data-testid="stMetricValue"] {
+  font-family: var(--font-display) !important;
+  font-size: 2rem !important;
+  font-weight: 700 !important;
+  color: var(--text-primary) !important;
+  font-variant-numeric: tabular-nums !important;
+  line-height: 1.15;
+}
+[data-testid="stMetricDelta"] {
+  font-family: var(--font-ui) !important;
+  font-size: 0.75rem !important;
+  font-weight: 600 !important;
+}
+
+/* Expanders estilizados */
+.stExpander {
+  border: none !important;
+  margin-bottom: 0.75rem !important;
+}
+.stExpander summary {
+  font-family: var(--font-display) !important;
+  font-weight: 600 !important;
+  color: var(--text-primary) !important;
+  padding: 1rem 1.25rem !important;
+}
+.stExpander details[open] summary {
+  border-bottom: 1px solid rgba(168,85,247,0.18) !important;
+  margin-bottom: 0.75rem !important;
+}
+.stExpander > div:last-child {
+  padding: 0 1.25rem 1.25rem !important;
+}
+
+/* ---------------------------------------------------------------------------
+   5. BOTÕES FÍSICOS 3D (Primário, Secundário, Download)
+   --------------------------------------------------------------------------- */
 button[kind="primary"],
 .stButton > button[kind="primary"],
 div[data-testid="stButton"] > button[kind="primary"],
 .stDownloadButton > button[kind="primary"],
 div[data-testid="stDownloadButton"] > button[kind="primary"] {
-    background-color: #2563EB !important;
-    border-color: #2563EB !important;
-    color: #FFFFFF !important;
+  font-family: var(--font-display) !important;
+  font-weight: 700 !important;
+  font-size: 0.9375rem !important;
+  letter-spacing: 0.01em;
+  color: var(--text-on-accent) !important;
+  background: linear-gradient(155deg, var(--violet) 0%, var(--indigo) 55%, #5B21B6 100%) !important;
+  border: 1px solid transparent !important;
+  border-radius: var(--radius-md) !important;
+  padding: 0.875rem 1.75rem !important;
+  box-shadow: var(--btn-shadow-rest) !important;
+  position: relative;
+  overflow: hidden;
+  transition: all var(--transition-base) !important;
 }
 
-/* Força branco em TODOS os elementos internos dos botões primários */
+/* Bevel superior iluminado */
+button[kind="primary"]::before,
+.stButton > button[kind="primary"]::before,
+.stDownloadButton > button[kind="primary"]::before {
+  content: "";
+  position: absolute;
+  top: 0; left: 0; right: 0; height: 1px;
+  background: linear-gradient(90deg, transparent, rgba(255,255,255,0.35), transparent);
+  pointer-events: none;
+}
+
+button[kind="primary"]:hover,
+.stButton > button[kind="primary"]:hover,
+.stDownloadButton > button[kind="primary"]:hover {
+  transform: translateY(-2px) !important;
+  box-shadow: var(--btn-shadow-hover) !important;
+}
+
+button[kind="primary"]:active,
+.stButton > button[kind="primary"]:active,
+.stDownloadButton > button[kind="primary"]:active {
+  transform: translateY(1px) !important;
+  box-shadow: var(--btn-shadow-active) !important;
+}
+
+/* Força branco em TODOS elementos internos */
 button[kind="primary"] *,
 .stButton > button[kind="primary"] *,
-div[data-testid="stButton"] > button[kind="primary"] *,
-.stDownloadButton > button[kind="primary"] *,
-div[data-testid="stDownloadButton"] > button[kind="primary"] * {
-    color: #FFFFFF !important;
-    fill: #FFFFFF !important;
+.stDownloadButton > button[kind="primary"] * {
+  color: var(--text-on-accent) !important;
+  fill: var(--text-on-accent) !important;
 }
 
-/* Hover/active/focus states */
-button[kind="primary"]:hover,
-button[kind="primary"]:active,
-button[kind="primary"]:focus,
-.stButton > button[kind="primary"]:hover,
-.stButton > button[kind="primary"]:active,
-.stButton > button[kind="primary"]:focus {
-    background-color: #1D4ED8 !important;
-    border-color: #1D4ED8 !important;
-    color: #FFFFFF !important;
+/* Botão Secundário (outline metálico) */
+button[kind="secondary"],
+.stButton > button[kind="secondary"] {
+  font-family: var(--font-ui) !important;
+  font-weight: 600 !important;
+  font-size: 0.875rem !important;
+  color: var(--text-primary) !important;
+  background: var(--cavity-bg) !important;
+  border: 1px solid rgba(168,85,247,0.28) !important;
+  border-radius: var(--radius-md) !important;
+  padding: 0.75rem 1.5rem !important;
+  box-shadow: var(--cavity-shadow) !important;
+  transition: all var(--transition-base) !important;
+}
+button[kind="secondary"]:hover,
+.stButton > button[kind="secondary"]:hover {
+  border-color: var(--electric) !important;
+  box-shadow: var(--cavity-shadow), 0 0 14px var(--indigo-glow) !important;
+  background: rgba(124,58,237,0.08) !important;
 }
 
-button[kind="primary"]:hover *,
-button[kind="primary"]:active *,
-button[kind="primary"]:focus * {
-    color: #FFFFFF !important;
-    fill: #FFFFFF !important;
+/* ---------------------------------------------------------------------------
+   6. ABAS (st.tabs) — Segmented Control Dark 3D
+   --------------------------------------------------------------------------- */
+.stTabs [data-baseweb="tab-list"] {
+  background: var(--cavity-bg) !important;
+  border-radius: var(--radius-lg) !important;
+  padding: 4px !important;
+  gap: 4px !important;
+  box-shadow: var(--cavity-shadow) !important;
+  border: 1px solid rgba(168,85,247,0.12) !important;
 }
 
-/* Aba ativa (st.tabs) - fundo azul com texto branco */
-.stTabs [data-baseweb="tab-list"] button[aria-selected="true"],
-.stTabs [data-baseweb="tab-list"] button[aria-selected="true"] * {
-    background-color: #2563EB !important;
-    color: #FFFFFF !important;
-    fill: #FFFFFF !important;
+.stTabs [data-baseweb="tab"] {
+  font-family: var(--font-ui) !important;
+  font-weight: 600 !important;
+  font-size: 0.875rem !important;
+  color: var(--text-muted) !important;
+  background: transparent !important;
+  border-radius: var(--radius-md) !important;
+  padding: 0.625rem 1.25rem !important;
+  transition: all var(--transition-fast) !important;
 }
 
-/* Garante que o painel da aba ativa também tenha contraste correto */
-.stTabs [data-baseweb="tab-panel"][aria-hidden="false"] {
-    background-color: transparent;
+.stTabs [data-baseweb="tab"][aria-selected="true"] {
+  color: var(--text-on-accent) !important;
+  background: linear-gradient(155deg, var(--violet) 0%, var(--indigo) 100%) !important;
+  box-shadow: 0 4px 14px rgba(124,58,237,0.35), inset 0 1px 0 rgba(255,255,255,0.18) !important;
 }
 
-/* --------------------------------------------------------------------------
-   2. HERO & UPLOADER: Alinhamento da pill "MODO LOCAL INSTANTANEO" dentro
-   do fluxo flex do texto; restringir seletor de botão azul para NÃO pintar
-   o "?", o "x" de remover arquivo nem o "+" do st.file_uploader.
-   -------------------------------------------------------------------------- */
-
-/* Hero badge - alinhado no fluxo flex */
-.app-header {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 1rem;
-    flex-wrap: wrap;
+.stTabs [data-baseweb="tab"]:hover:not([aria-selected="true"]) {
+  color: var(--text-secondary) !important;
+  background: rgba(124,58,237,0.12) !important;
 }
 
-.app-header-content {
-    display: flex;
-    align-items: center;
-    gap: 1rem;
-    flex: 1;
+.stTabs [data-baseweb="tab-panel"] {
+  background: transparent !important;
+  padding-top: 1.25rem !important;
 }
 
-.app-header-icon {
-    flex-shrink: 0;
+/* ---------------------------------------------------------------------------
+   7. FILE UPLOADER — Cavidade Rebaixada + Ícones Discretos
+   --------------------------------------------------------------------------- */
+.stFileUploader {
+  background: transparent !important;
+}
+.stFileUploader [data-testid="stFileUploaderDropzone"] {
+  background: var(--cavity-bg) !important;
+  border: 2px dashed rgba(168,85,247,0.22) !important;
+  border-radius: var(--radius-lg) !important;
+  box-shadow: var(--cavity-shadow) !important;
+  transition: all var(--transition-base) !important;
+}
+.stFileUploader [data-testid="stFileUploaderDropzone"]:hover,
+.stFileUploader [data-testid="stFileUploaderDropzone"]:focus-within {
+  border-color: var(--electric) !important;
+  border-style: dashed !important;
+  box-shadow: var(--cavity-shadow), 0 0 20px var(--indigo-glow) !important;
+  background: rgba(124,58,237,0.06) !important;
 }
 
-.app-header-text {
-    display: flex;
-    flex-direction: column;
-    gap: 0.25rem;
-}
-
-.app-header-text h1 {
-    margin: 0;
-    font-size: 1.75rem;
-    font-weight: 700;
-    line-height: 1.2;
-}
-
-.app-header-text p {
-    margin: 0;
-    font-size: 1rem;
-    opacity: 0.9;
-}
-
-.app-header-author {
-    margin: 0 !important;
-    font-size: 0.875rem !important;
-    opacity: 0.7 !important;
-    font-style: italic;
-}
-
-/* Badge no fluxo flex (não abaixo do ícone) */
-.badge {
-    display: inline-flex;
-    align-items: center;
-    gap: 0.375rem;
-    padding: 0.375rem 0.75rem;
-    border-radius: 9999px;
-    font-size: 0.75rem;
-    font-weight: 600;
-    white-space: nowrap;
-    flex-shrink: 0;
-}
-
-.badge-info { background-color: #DBEAFE; color: #1E40AF; }
-.badge-success { background-color: #D1FAE5; color: #065F46; }
-.badge-warning { background-color: #FEF3C7; color: #92400E; }
-.badge-danger { background-color: #FEE2E2; color: #991B1B; }
-
-.badge-dot {
-    width: 6px;
-    height: 6px;
-    border-radius: 50%;
-    background-color: currentColor;
-    animation: pulse 2s infinite;
-}
-
-@keyframes pulse {
-    0%, 100% { opacity: 1; }
-    50% { opacity: 0.5; }
-}
-
-/* File uploader - NÃO aplicar estilo de botão primário nos elementos internos */
-.stFileUploader button,
+/* Ícones internos (? , × , +) — discretos, metálicos escuros */
 .stFileUploader [data-testid="stFileUploaderDropzone"] button,
-.stFileUploader [data-testid="stFileUploaderFile"] button {
-    background-color: transparent !important;
-    border: none !important;
-    color: inherit !important;
-    box-shadow: none !important;
-    padding: 0 !important;
+.stFileUploader [data-testid="stFileUploaderFile"] button,
+.stFileUploader [data-testid="stFileUploaderDropzone"] [data-testid="stTooltipIcon"],
+.stFileUploader [data-testid="stFileUploaderDropzone"] svg {
+  background: var(--cavity-bg) !important;
+  border: 1px solid rgba(168,85,247,0.18) !important;
+  border-radius: 50% !important;
+  color: var(--text-muted) !important;
+  fill: var(--text-muted) !important;
+  width: 28px !important;
+  height: 28px !important;
+  padding: 0 !important;
+  box-shadow: inset 0 2px 4px rgba(0,0,0,0.4) !important;
+  transition: all var(--transition-fast) !important;
+}
+.stFileUploader [data-testid="stFileUploaderDropzone"] button:hover,
+.stFileUploader [data-testid="stFileUploaderFile"] button:hover,
+.stFileUploader [data-testid="stFileUploaderDropzone"] [data-testid="stTooltipIcon"]:hover {
+  border-color: var(--electric) !important;
+  color: var(--electric) !important;
+  fill: var(--electric) !important;
+  background: rgba(124,58,237,0.1) !important;
 }
 
-/* Especificamente: botão de ajuda "?", "x" de remover, "+" de adicionar */
-.stFileUploader [data-testid="stFileUploaderDropzone"] button[kind="primary"],
-.stFileUploader [data-testid="stFileUploaderFile"] button[kind="primary"],
-.stFileUploader button[kind="secondary"] {
-    background-color: transparent !important;
-    border: none !important;
-    color: #374151 !important;
-    box-shadow: none !important;
+/* Arquivo já carregado */
+.stFileUploader [data-testid="stFileUploaderFile"] {
+  background: var(--plate-gradient) !important;
+  border: 1px solid rgba(168,85,247,0.18) !important;
+  border-radius: var(--radius-md) !important;
+  box-shadow: var(--cavity-shadow) !important;
+}
+.stFileUploader [data-testid="stFileUploaderFile"] * {
+  color: var(--text-primary) !important;
 }
 
-.stFileUploader button:hover {
-    background-color: #F3F4F6 !important;
+/* ---------------------------------------------------------------------------
+   8. INPUTS & SELECTBOXES — Cavidade Escura
+   --------------------------------------------------------------------------- */
+.stTextInput > div > div > input,
+.stTextArea > div > div > textarea,
+.stNumberInput > div > div > input,
+.stSelectbox > div > div > div,
+.stMultiSelect > div > div > div,
+.stDateInput > div > div > input {
+  font-family: var(--font-ui) !important;
+  font-variant-numeric: tabular-nums !important;
+  background: var(--cavity-bg) !important;
+  border: 1px solid rgba(168,85,247,0.18) !important;
+  border-radius: var(--radius-md) !important;
+  color: var(--text-primary) !important;
+  box-shadow: var(--cavity-shadow) !important;
+  transition: all var(--transition-fast) !important;
+}
+.stTextInput > div > div > input:focus,
+.stTextArea > div > div > textarea:focus,
+.stNumberInput > div > div > input:focus,
+.stSelectbox > div > div > div:focus-within,
+.stMultiSelect > div > div > div:focus-within {
+  border-color: var(--electric) !important;
+  box-shadow: var(--cavity-shadow), 0 0 0 3px var(--indigo-glow) !important;
+  outline: none !important;
+}
+.stTextInput > div > div > input::placeholder,
+.stTextArea > div > div > textarea::placeholder {
+  color: var(--text-muted) !important;
+  opacity: 0.6;
 }
 
-/* --------------------------------------------------------------------------
-   3. TABELAS NA UI: Formatação de valores em R$ brasileiro; garantir que
-   colunas "Incluir?", "Motivo", "Sinal Detectado" e "Status" fiquem legíveis.
-   -------------------------------------------------------------------------- */
-
-/* Força largura mínima para colunas de texto nas tabelas de revisão */
-.stDataFrame [data-testid="stTable"] td,
-.stDataFrame [data-testid="stDataFrame"] td {
-    white-space: normal !important;
-    word-wrap: break-word !important;
-    overflow-wrap: anywhere !important;
+/* Labels */
+.stTextInput label,
+.stTextArea label,
+.stNumberInput label,
+.stSelectbox label,
+.stMultiSelect label,
+.stDateInput label,
+.stFileUploader label {
+  font-family: var(--font-ui) !important;
+  font-weight: 500 !important;
+  font-size: 0.8125rem !important;
+  color: var(--text-secondary) !important;
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
 }
 
-/* Coluna "Motivo da exclusão" - largura maior */
-.stDataFrame [data-testid="stColumn"]:has(> div:contains("Motivo")) {
-    min-width: 200px !important;
+/* ---------------------------------------------------------------------------
+   9. TABELAS & DATA EDITOR — Tema Escuro Nativo, Sem Cortes
+   --------------------------------------------------------------------------- */
+.stDataFrame,
+.stDataEditor {
+  background: transparent !important;
+}
+.stDataFrame [data-testid="stTable"],
+.stDataEditor [data-testid="stDataFrame"] {
+  background: var(--plate-gradient) !important;
+  border-radius: var(--radius-lg) !important;
+  border: 1px solid transparent !important;
+  box-shadow: var(--cavity-shadow) !important;
+}
+.stDataFrame [data-testid="stTable"]::before,
+.stDataEditor [data-testid="stDataFrame"]::before {
+  content: "";
+  position: absolute;
+  inset: -1px;
+  border-radius: inherit;
+  background: var(--border-iridescent);
+  -webkit-mask:
+    linear-gradient(#fff 0 0) padding-box,
+    linear-gradient(#fff 0 0) border-box;
+  mask:
+    linear-gradient(#fff 0 0) padding-box,
+    linear-gradient(#fff 0 0) border-box;
+  -webkit-mask-composite: xor;
+  mask-composite: exclude;
+  opacity: 0.4;
+  pointer-events: none;
+  z-index: -1;
 }
 
-/* Coluna "Sinal Detectado" e "Status" */
-.stDataFrame [data-testid="stColumn"]:has(> div:contains("Sinal")),
-.stDataFrame [data-testid="stColumn"]:has(> div:contains("Status")) {
-    min-width: 140px !important;
+/* Cabeçalho da tabela */
+.stDataFrame thead th,
+.stDataEditor thead th {
+  font-family: var(--font-display) !important;
+  font-weight: 700 !important;
+  font-size: 0.75rem !important;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--text-on-accent) !important;
+  background: linear-gradient(155deg, var(--violet) 0%, var(--indigo) 100%) !important;
+  border: none !important;
+  padding: 0.75rem 1rem !important;
 }
 
-/* Coluna "Incluir na apuração" */
-.stDataFrame [data-testid="stColumn"]:has(> div:contains("Incluir")) {
-    min-width: 120px !important;
+/* Células */
+.stDataFrame tbody td,
+.stDataEditor tbody td {
+  font-family: var(--font-ui) !important;
+  font-size: 0.8125rem !important;
+  color: var(--text-primary) !important;
+  border-bottom: 1px solid rgba(148,163,184,0.08) !important;
+  padding: 0.625rem 1rem !important;
+  white-space: normal !important;
+  word-wrap: break-word !important;
+  overflow-wrap: anywhere !important;
+}
+.stDataFrame tbody tr:last-child td,
+.stDataEditor tbody tr:last-child td {
+  border-bottom: none !important;
+}
+.stDataFrame tbody tr:hover td,
+.stDataEditor tbody tr:hover td {
+  background: rgba(124,58,237,0.05) !important;
 }
 
-/* --------------------------------------------------------------------------
-   4. RODAPÉ
-   -------------------------------------------------------------------------- */
-.app-footer {
-    margin-top: 3rem;
-    padding-top: 1.5rem;
-    border-top: 1px solid #E5E7EB;
+/* Coluna Valor — tabular-nums + BRL */
+.stDataFrame td[data-testid="stColumn"]:has(> div:contains("R$")),
+.stDataEditor td[data-testid="stColumn"]:has(> div:contains("R$")),
+.stDataFrame td[data-testid="stColumn"]:has(> div:contains("Valor")),
+.stDataEditor td[data-testid="stColumn"]:has(> div:contains("Valor")) {
+  font-family: var(--font-mono) !important;
+  font-variant-numeric: tabular-nums !important;
+  font-weight: 600 !important;
+  text-align: right !important;
 }
 
-.app-footer-content {
-    display: flex;
-    flex-direction: column;
-    align-items: center;
-    gap: 0.75rem;
-    text-align: center;
+/* Checkbox na tabela */
+.stDataEditor input[type="checkbox"] {
+  width: 18px !important;
+  height: 18px !important;
+  accent-color: var(--electric) !important;
 }
 
-.app-footer-author {
-    margin: 0;
-    font-size: 0.875rem;
-    color: #6B7280;
-    font-style: italic;
+/* Selectbox dentro do data_editor */
+.stDataEditor [data-baseweb="select"] {
+  background: var(--cavity-bg) !important;
+  border-color: rgba(168,85,247,0.18) !important;
 }
 
-.app-footer-links {
-    display: flex;
-    gap: 1.5rem;
+/* ---------------------------------------------------------------------------
+   10. BADGES / PILLS / CHIPS — Alto Relevo Metálico
+   --------------------------------------------------------------------------- */
+.badge-tech,
+.tech-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5rem;
+  font-family: var(--font-ui) !important;
+  font-weight: 600 !important;
+  font-size: 0.75rem !important;
+  padding: 0.375rem 0.875rem !important;
+  border-radius: var(--radius-pill) !important;
+  background: var(--plate-gradient) !important;
+  border: 1px solid transparent !important;
+  box-shadow:
+    inset 0 1px 0 rgba(255,255,255,0.1),
+    inset 0 -1px 3px rgba(0,0,0,0.35),
+    0 2px 6px rgba(3,2,12,0.45) !important;
+  position: relative;
+  overflow: hidden;
+}
+.badge-tech::before,
+.tech-pill::before {
+  content: "";
+  position: absolute;
+  inset: -1px;
+  border-radius: inherit;
+  background: var(--border-iridescent);
+  -webkit-mask:
+    linear-gradient(#fff 0 0) padding-box,
+    linear-gradient(#fff 0 0) border-box;
+  mask-composite: exclude;
+  opacity: 0.5;
+  pointer-events: none;
+  z-index: -1;
 }
 
-.app-footer-links a {
-    display: inline-flex;
-    align-items: center;
-    gap: 0.375rem;
-    color: #2563EB;
-    text-decoration: none;
-    font-size: 0.875rem;
-    transition: opacity 0.2s;
+/* Variantes semânticas */
+.badge-credit { border-color: var(--credit-border) !important; background: linear-gradient(155deg, var(--credit-bg) 0%, rgba(16,185,129,0.06) 100%) !important; }
+.badge-review { border-color: var(--review-border) !important; background: linear-gradient(155deg, var(--review-bg) 0%, rgba(245,158,11,0.06) 100%) !important; }
+.badge-debit { border-color: var(--debit-border) !important; background: linear-gradient(155deg, var(--debit-bg) 0%, rgba(244,63,94,0.06) 100%) !important; }
+.badge-info { border-color: var(--info-border) !important; background: linear-gradient(155deg, var(--info-bg) 0%, rgba(56,189,248,0.06) 100%) !important; }
+
+/* ---------------------------------------------------------------------------
+   11. STEPPER / TRILHA DE ETAPAS
+   --------------------------------------------------------------------------- */
+.stepper-track {
+  display: flex;
+  align-items: center;
+  gap: 0;
+  background: var(--cavity-bg) !important;
+  border-radius: var(--radius-xl) !important;
+  padding: 0.5rem !important;
+  box-shadow: var(--cavity-shadow) !important;
+  border: 1px solid rgba(168,85,247,0.12) !important;
+  position: relative;
+  overflow: hidden;
+}
+.stepper-track::before {
+  content: "";
+  position: absolute;
+  inset: -1px;
+  border-radius: inherit;
+  background: var(--border-iridescent);
+  -webkit-mask:
+    linear-gradient(#fff 0 0) padding-box,
+    linear-gradient(#fff 0 0) border-box;
+  mask-composite: exclude;
+  opacity: 0.35;
+  pointer-events: none;
+  z-index: -1;
+}
+.stepper-step {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 0.375rem;
+  padding: 0.875rem 1rem;
+  position: relative;
+}
+.stepper-step::after {
+  content: "";
+  position: absolute;
+  top: 50%; right: 0;
+  width: 1px; height: 60%;
+  background: linear-gradient(180deg, transparent, rgba(168,85,247,0.18), transparent);
+  transform: translateY(-50%);
+}
+.stepper-step:last-child::after { display: none; }
+.stepper-icon {
+  width: 36px; height: 36px;
+  border-radius: 50%;
+  display: flex; align-items: center; justify-content: center;
+  font-family: var(--font-display);
+  font-weight: 700;
+  font-size: 1rem;
+  background: var(--cavity-bg);
+  border: 1px solid rgba(148,163,184,0.18);
+  color: var(--text-muted);
+  box-shadow: inset 0 2px 4px rgba(0,0,0,0.4);
+  transition: all var(--transition-base);
+}
+.stepper-label {
+  font-family: var(--font-ui);
+  font-weight: 500;
+  font-size: 0.7rem;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--text-muted);
+  text-align: center;
+  white-space: nowrap;
+}
+.stepper-step.active .stepper-icon {
+  background: linear-gradient(155deg, var(--violet) 0%, var(--indigo) 100%);
+  border-color: transparent;
+  color: var(--text-on-accent);
+  box-shadow: 0 4px 14px var(--violet-glow), inset 0 1px 0 rgba(255,255,255,0.18);
+}
+.stepper-step.active .stepper-label {
+  color: var(--text-primary);
+  font-weight: 600;
+}
+.stepper-step.done .stepper-icon {
+  background: var(--credit-bg);
+  border-color: var(--credit-border);
+  color: var(--credit);
+}
+.stepper-step.done .stepper-label { color: var(--text-secondary); }
+
+/* ---------------------------------------------------------------------------
+   12. KPI PLATES — Grid Responsivo 3D
+   --------------------------------------------------------------------------- */
+.kpi-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 1rem;
+  margin: 1rem 0 1.5rem;
+}
+.kpi-plate {
+  background: var(--plate-gradient) !important;
+  border-radius: var(--radius-lg) !important;
+  padding: 1.25rem 1.5rem !important;
+  box-shadow:
+    var(--plate-bevel-top),
+    var(--plate-bevel-bottom),
+    var(--plate-shadow) !important;
+  border: 1px solid transparent !important;
+  position: relative;
+  overflow: hidden;
+  transition: all var(--transition-base) !important;
+}
+.kpi-plate::before {
+  content: "";
+  position: absolute;
+  inset: -1px;
+  border-radius: inherit;
+  background: var(--border-iridescent);
+  -webkit-mask:
+    linear-gradient(#fff 0 0) padding-box,
+    linear-gradient(#fff 0 0) border-box;
+  mask-composite: exclude;
+  opacity: 0.5;
+  pointer-events: none;
+  z-index: -1;
+}
+.kpi-plate::after {
+  content: "";
+  position: absolute;
+  top: 0; left: 0; right: 0; height: 3px;
+  background: var(--border-iridescent);
+  opacity: 0.7;
+}
+.kpi-plate.credit::after { background: linear-gradient(90deg, var(--credit), var(--electric)); }
+.kpi-plate.debit::after { background: linear-gradient(90deg, var(--debit), #FB7185); }
+.kpi-plate.review::after { background: linear-gradient(90deg, var(--review), #FBBF24); }
+.kpi-plate.info::after { background: linear-gradient(90deg, var(--info), var(--electric)); }
+.kpi-plate.main::after { background: linear-gradient(90deg, var(--violet), var(--electric)); height: 4px; }
+
+.kpi-plate:hover {
+  box-shadow:
+    var(--plate-bevel-top),
+    var(--plate-bevel-bottom),
+    var(--plate-shadow-hover) !important;
 }
 
-.app-footer-links a:hover {
-    opacity: 0.7;
+.kpi-label {
+  font-family: var(--font-ui);
+  font-weight: 500;
+  font-size: 0.75rem;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--text-secondary);
+  margin-bottom: 0.375rem;
+}
+.kpi-value {
+  font-family: var(--font-display);
+  font-weight: 700;
+  font-size: 1.75rem;
+  color: var(--text-primary);
+  font-variant-numeric: tabular-nums;
+  line-height: 1.1;
+}
+.kpi-sublabel {
+  font-family: var(--font-ui);
+  font-size: 0.7rem;
+  color: var(--text-muted);
+  margin-top: 0.25rem;
 }
 
-/* --------------------------------------------------------------------------
-   5. KPI CARDS (st.metric nativo) - Estilização via CSS
-   -------------------------------------------------------------------------- */
-[data-testid="stMetric"] {
-    background-color: #F8FAFC;
-    border: 1px solid #E2E8F0;
-    border-radius: 0.75rem;
-    padding: 1rem;
+/* ---------------------------------------------------------------------------
+   13. ALERTAS / STATUS CARDS — Semânticos 3D
+   --------------------------------------------------------------------------- */
+.status-card {
+  background: var(--plate-gradient) !important;
+  border-radius: var(--radius-lg) !important;
+  padding: 1rem 1.25rem !important;
+  border: 1px solid transparent !important;
+  box-shadow:
+    var(--plate-bevel-top),
+    var(--plate-bevel-bottom),
+    var(--plate-shadow) !important;
+  position: relative;
+  overflow: hidden;
+}
+.status-card::before {
+  content: "";
+  position: absolute;
+  inset: -1px;
+  border-radius: inherit;
+  background: var(--border-iridescent);
+  -webkit-mask:
+    linear-gradient(#fff 0 0) padding-box,
+    linear-gradient(#fff 0 0) border-box;
+  mask-composite: exclude;
+  opacity: 0.45;
+  pointer-events: none;
+  z-index: -1;
+}
+.status-card.success { border-left: 3px solid var(--credit) !important; }
+.status-card.warning { border-left: 3px solid var(--review) !important; }
+.status-card.error { border-left: 3px solid var(--debit) !important; }
+.status-card.info { border-left: 3px solid var(--info) !important; }
+
+/* ---------------------------------------------------------------------------
+   14. GRÁFICOS ALTAIR — Container Dark
+   --------------------------------------------------------------------------- */
+.altair-chart {
+  background: var(--plate-gradient) !important;
+  border-radius: var(--radius-lg) !important;
+  padding: 1rem !important;
+  border: 1px solid transparent !important;
+  box-shadow:
+    var(--plate-bevel-top),
+    var(--plate-bevel-bottom),
+    var(--plate-shadow) !important;
+  position: relative;
+  overflow: hidden;
+}
+.altair-chart::before {
+  content: "";
+  position: absolute;
+  inset: -1px;
+  border-radius: inherit;
+  background: var(--border-iridescent);
+  -webkit-mask:
+    linear-gradient(#fff 0 0) padding-box,
+    linear-gradient(#fff 0 0) border-box;
+  mask-composite: exclude;
+  opacity: 0.4;
+  pointer-events: none;
+  z-index: -1;
+}
+.altair-chart svg {
+  background: transparent !important;
 }
 
-[data-testid="stMetricLabel"] {
-    font-size: 0.875rem !important;
-    font-weight: 500 !important;
-    color: #475569 !important;
+/* ---------------------------------------------------------------------------
+   15. COBERTURA DE DIAS — Mini Barras Mensais
+   --------------------------------------------------------------------------- */
+.coverage-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
+  gap: 0.75rem;
+  margin: 1rem 0;
+}
+.coverage-card {
+  background: var(--cavity-bg) !important;
+  border-radius: var(--radius-md) !important;
+  padding: 0.875rem 1rem !important;
+  border: 1px solid rgba(168,85,247,0.12) !important;
+  box-shadow: var(--cavity-shadow) !important;
+  text-align: center;
+}
+.coverage-month {
+  font-family: var(--font-display);
+  font-weight: 700;
+  font-size: 0.875rem;
+  color: var(--text-primary);
+  margin-bottom: 0.25rem;
+}
+.coverage-bar {
+  height: 6px;
+  border-radius: 3px;
+  background: rgba(148,163,184,0.12);
+  overflow: hidden;
+  margin-bottom: 0.375rem;
+}
+.coverage-fill {
+  height: 100%;
+  border-radius: 3px;
+  transition: width var(--transition-slow);
+}
+.coverage-fill.complete { background: linear-gradient(90deg, var(--violet), var(--electric)); }
+.coverage-fill.partial { background: linear-gradient(90deg, var(--review), #FBBF24); }
+.coverage-fill.missing { background: rgba(148,163,184,0.18); }
+.coverage-status {
+  font-family: var(--font-ui);
+  font-weight: 600;
+  font-size: 0.65rem;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+.coverage-status.complete { color: var(--credit); }
+.coverage-status.partial { color: var(--review); }
+.coverage-status.missing { color: var(--text-muted); }
+
+/* ---------------------------------------------------------------------------
+   16. GAP ALERT — Lacuna no Período
+   --------------------------------------------------------------------------- */
+.gap-alert {
+  background: linear-gradient(155deg, var(--review-bg) 0%, rgba(245,158,11,0.04) 100%) !important;
+  border: 1px solid var(--review-border) !important;
+  border-radius: var(--radius-lg) !important;
+  padding: 1rem 1.25rem !important;
+  box-shadow:
+    inset 0 1px 0 rgba(245,158,11,0.1),
+    inset 0 -1px 3px rgba(0,0,0,0.35),
+    0 6px 18px rgba(245,158,11,0.12) !important;
+  display: flex;
+  align-items: flex-start;
+  gap: 0.75rem;
+}
+.gap-alert-icon {
+  flex-shrink: 0;
+  width: 32px; height: 32px;
+  border-radius: 50%;
+  background: rgba(245,158,11,0.18);
+  color: var(--review);
+  display: flex; align-items: center; justify-content: center;
+  font-size: 1rem;
+}
+.gap-alert-text {
+  font-family: var(--font-ui);
+  font-size: 0.875rem;
+  color: var(--text-primary);
+  line-height: 1.5;
+}
+.gap-alert-text strong { color: var(--review); }
+
+/* ---------------------------------------------------------------------------
+   17. RODAPÉ EXECUTIVO
+   --------------------------------------------------------------------------- */
+.exec-footer {
+  margin-top: 3rem;
+  padding-top: 1.5rem;
+  border-top: 1px solid rgba(148,163,184,0.1);
+}
+.exec-footer-content {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 0.75rem;
+  text-align: center;
+}
+.exec-footer-author {
+  margin: 0;
+  font-family: var(--font-ui);
+  font-size: 0.8125rem;
+  color: var(--text-muted);
+  font-style: italic;
+}
+.exec-footer-links {
+  display: flex;
+  gap: 1.5rem;
+}
+.exec-footer-links a {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.375rem;
+  font-family: var(--font-ui);
+  font-size: 0.8125rem;
+  font-weight: 500;
+  color: var(--electric) !important;
+  text-decoration: none;
+  transition: opacity var(--transition-fast), color var(--transition-fast);
+}
+.exec-footer-links a:hover {
+  opacity: 0.7;
+  color: var(--violet) !important;
 }
 
-[data-testid="stMetricValue"] {
-    font-size: 1.5rem !important;
-    font-weight: 700 !important;
-    color: #1E3A8A !important;
+/* ---------------------------------------------------------------------------
+   18. HERO BANNER MONUMENTAL — Alto Relevo 3D
+   --------------------------------------------------------------------------- */
+.hero-banner {
+  background: linear-gradient(155deg, #1D1342 0%, #0F172A 45%, #23154E 100%) !important;
+  border-radius: var(--radius-xl) !important;
+  padding: 2.5rem 2.5rem 2rem !important;
+  margin-bottom: 1.5rem !important;
+  box-shadow:
+    inset 0 1px 0 rgba(255,255,255,0.12),
+    inset 0 -3px 10px rgba(0,0,0,0.55),
+    0 20px 48px rgba(3,2,12,0.75),
+    0 0 32px rgba(124,58,237,0.15) !important;
+  border: 1px solid transparent !important;
+  position: relative;
+  overflow: hidden;
+}
+.hero-banner::before {
+  content: "";
+  position: absolute;
+  inset: -1px;
+  border-radius: inherit;
+  background: var(--border-iridescent);
+  -webkit-mask:
+    linear-gradient(#fff 0 0) padding-box,
+    linear-gradient(#fff 0 0) border-box;
+  mask-composite: exclude;
+  opacity: 0.65;
+  pointer-events: none;
+  z-index: -1;
+}
+/* Filete luminoso superior */
+.hero-banner::after {
+  content: "";
+  position: absolute;
+  top: 0; left: 0; right: 0; height: 1px;
+  background: linear-gradient(90deg, transparent, rgba(255,255,255,0.25), transparent);
+  pointer-events: none;
 }
 
-/* --------------------------------------------------------------------------
-   6. EXPANDERS E STATUS
-   -------------------------------------------------------------------------- */
-.stExpander {
-    border: 1px solid #E5E7EB !important;
-    border-radius: 0.5rem !important;
+.hero-flex {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 2rem;
+  flex-wrap: wrap;
 }
 
-.stExpander summary {
-    font-weight: 600 !important;
+.hero-left {
+  flex: 1;
+  min-width: 280px;
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
 }
 
-/* Status messages */
-.stStatus {
-    border-radius: 0.5rem;
+.hero-medal {
+  width: 72px; height: 72px;
+  border-radius: var(--radius-lg);
+  background: linear-gradient(145deg, #1A1440 0%, #0D091E 100%);
+  border: 1px solid transparent;
+  box-shadow:
+    inset 0 1px 0 rgba(255,255,255,0.15),
+    inset 0 -2px 6px rgba(0,0,0,0.5),
+    0 8px 20px rgba(124,58,237,0.25);
+  display: flex; align-items: center; justify-content: center;
+  position: relative;
+  overflow: hidden;
+}
+.hero-medal::before {
+  content: "";
+  position: absolute;
+  inset: -1px;
+  border-radius: inherit;
+  background: var(--border-iridescent);
+  -webkit-mask:
+    linear-gradient(#fff 0 0) padding-box,
+    linear-gradient(#fff 0 0) border-box;
+  mask-composite: exclude;
+  opacity: 0.55;
+  pointer-events: none;
+  z-index: -1;
+}
+.hero-medal svg {
+  width: 36px; height: 36px;
+  stroke: var(--electric);
+  filter: drop-shadow(0 0 4px rgba(56,189,248,0.4));
 }
 
-.stStatus > div:first-child {
-    font-weight: 600;
+.hero-title {
+  font-family: var(--font-display);
+  font-weight: 800;
+  font-size: clamp(1.75rem, 3.5vw, 2.25rem);
+  line-height: 1.15;
+  color: var(--text-primary) !important;
+  margin: 0;
+  letter-spacing: -0.01em;
+}
+.hero-subtitle {
+  font-family: var(--font-ui);
+  font-weight: 400;
+  font-size: 1.0625rem;
+  line-height: 1.5;
+  color: var(--text-secondary) !important;
+  margin: 0;
+  max-width: 560px;
+}
+.hero-author {
+  font-family: var(--font-ui);
+  font-weight: 400;
+  font-size: 0.8125rem;
+  font-style: italic;
+  color: var(--text-muted) !important;
+  margin: 0;
 }
 
-/* --------------------------------------------------------------------------
-   7. RESPONSIVIDADE
-   -------------------------------------------------------------------------- */
+.hero-badges {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.625rem;
+  flex-shrink: 0;
+}
+
+/* ---------------------------------------------------------------------------
+   19. RESPONSIVIDADE & MOTION REDUZIDA
+   --------------------------------------------------------------------------- */
+@media (max-width: 1024px) {
+  .hero-banner { padding: 2rem 1.5rem !important; }
+  .hero-flex { flex-direction: column; align-items: stretch; }
+  .hero-badges { justify-content: flex-start; }
+  .kpi-grid { grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); }
+}
+
 @media (max-width: 768px) {
-    .app-header {
-        flex-direction: column;
-        align-items: flex-start;
-    }
-    
-    .app-header-content {
-        width: 100%;
-    }
-    
-    .badge {
-        margin-top: 0.5rem;
-    }
-    
-    .app-footer-links {
-        flex-direction: column;
-        gap: 0.5rem;
-    }
+  .main .block-container { padding-left: 1rem !important; padding-right: 1rem !important; }
+  .hero-title { font-size: 1.5rem; }
+  .stepper-track { flex-wrap: wrap; }
+  .stepper-step { flex: 1 1 calc(50% - 0.5rem); }
+  .stepper-step::after { display: none; }
+  .kpi-grid { grid-template-columns: 1fr; }
+  .exec-footer-links { flex-direction: column; gap: 0.5rem; }
 }
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+  .badge-dot { animation: none; opacity: 1; }
+}
+
+/* ---------------------------------------------------------------------------
+   20. UTILITÁRIOS — Helpers de Cor & Texto
+   --------------------------------------------------------------------------- */
+.text-credit { color: var(--credit) !important; }
+.text-review { color: var(--review) !important; }
+.text-debit { color: var(--debit) !important; }
+.text-info { color: var(--info) !important; }
+.text-primary { color: var(--text-primary) !important; }
+.text-secondary { color: var(--text-secondary) !important; }
+.text-muted { color: var(--text-muted) !important; }
+
+.font-display { font-family: var(--font-display) !important; }
+.font-mono { font-family: var(--font-mono) !important; }
+.tabular-nums { font-variant-numeric: tabular-nums !important; }
+
+/* Scrollbar customizada dark */
+::-webkit-scrollbar { width: 8px; height: 8px; }
+::-webkit-scrollbar-track { background: var(--cavity-bg); }
+::-webkit-scrollbar-thumb {
+  background: linear-gradient(180deg, var(--violet), var(--indigo));
+  border-radius: 4px;
+  border: 2px solid var(--cavity-bg);
+}
+::-webkit-scrollbar-thumb:hover { background: linear-gradient(180deg, var(--electric), var(--violet)); }
+::-webkit-scrollbar-corner { background: var(--canvas); }

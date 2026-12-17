@@ -1070,6 +1070,8 @@ def _structured_rows_to_text(structured_rows: List[Dict[str, str]]) -> str:
     """
     Converte linhas estruturadas Caixa de volta para formato texto compatível com parsers existentes.
     Mantém compatibilidade com parsers existentes que esperam formato texto linear.
+    NÃO injeta "Saldo:" como parte da linha da transação (evita truncar colunas).
+    Linhas de CPF/CNPJ e Saldo vão em linhas separadas (formato esperado pelo parser Caixa).
     """
     lines = []
     for row in structured_rows:
@@ -1080,14 +1082,17 @@ def _structured_rows_to_text(structured_rows: List[Dict[str, str]]) -> str:
             parts.append(row["historico"])
         if row.get("favorecido"):
             parts.append(row["favorecido"])
-        if row.get("cpf_cnpj"):
-            parts.append(row["cpf_cnpj"])
         if row.get("valor"):
             parts.append(row["valor"])
-        if row.get("saldo"):
-            parts.append(f"Saldo: {row['saldo']}")
+        # NÃO adiciona saldo na linha da transação - evita que "Saldo:" truncate a coluna valor
         if parts:
             lines.append(" ".join(parts))
+        # CPF/CNPJ em linha separada (formato esperado pelo parser)
+        if row.get("cpf_cnpj"):
+            lines.append(f"CPF/CNPJ: {row['cpf_cnpj']}")
+        # Saldo em linha separada (formato esperado pelo parser)
+        if row.get("saldo"):
+            lines.append(f"Saldo: {row['saldo']}")
     return "\n".join(lines)
 
 
@@ -1095,19 +1100,21 @@ def _extract_structured_caixa(file_bytes: bytes, source_name: str) -> List[str]:
     """
     Extrai texto estruturado para extratos Caixa usando coordenadas (x, y).
     Tenta PyMuPDF primeiro, depois pdfplumber.
+    RETORNA UMA STRING POR PÁGINA (mantém páginas separadas).
     """
     # Tenta PyMuPDF primeiro
     try:
         with fitz.open(stream=file_bytes, filetype="pdf") as doc:
             if not doc.needs_pass:
-                all_structured = []
+                pages_text = []
                 for page in doc:
                     structured = _extract_structured_caixa_fitz(page)
                     if structured:
-                        all_structured.extend(structured)
-                if all_structured:
-                    logger.info(f"Extração estruturada Caixa via PyMuPDF: {len(all_structured)} linhas")
-                    return [_structured_rows_to_text(all_structured)]
+                        page_text = _structured_rows_to_text(structured)
+                        pages_text.append(page_text)
+                if pages_text:
+                    logger.info(f"Extração estruturada Caixa via PyMuPDF: {len(pages_text)} páginas")
+                    return pages_text
     except Exception as e:
         logger.warning(f"Falha na extração estruturada PyMuPDF: {e}")
     
@@ -1115,14 +1122,15 @@ def _extract_structured_caixa(file_bytes: bytes, source_name: str) -> List[str]:
     try:
         with pdfplumber.open(io.BytesIO(file_bytes)) as pdf:
             if not getattr(pdf, "is_encrypted", False):
-                all_structured = []
+                pages_text = []
                 for page in pdf.pages:
                     structured = _extract_structured_caixa_pdfplumber(page)
                     if structured:
-                        all_structured.extend(structured)
-                if all_structured:
-                    logger.info(f"Extração estruturada Caixa via pdfplumber: {len(all_structured)} linhas")
-                    return [_structured_rows_to_text(all_structured)]
+                        page_text = _structured_rows_to_text(structured)
+                        pages_text.append(page_text)
+                if pages_text:
+                    logger.info(f"Extração estruturada Caixa via pdfplumber: {len(pages_text)} páginas")
+                    return pages_text
     except Exception as e:
         logger.warning(f"Falha na extração estruturada pdfplumber: {e}")
     

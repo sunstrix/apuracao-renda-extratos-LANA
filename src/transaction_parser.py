@@ -197,7 +197,12 @@ def _extract_money_and_indicator(line: str) -> Tuple[Optional[str], Optional[str
     return valor, indicador
 
 def parse_money_value(text: str) -> Decimal:
-    """Converte 'R$ 1.234,56' / '-1.234,56' / '1500,00' / '169,08-' / '9,00D' -> Decimal."""
+    """Converte 'R$ 1.234,56' / '-1.234,56' / '1500,00' / '169,08-' / '9,00D' / '700.00' -> Decimal.
+    
+    Suporta ambos os formatos:
+    - Brasileiro: 1.234,56 (ponto=milhar, vírgula=decimal)
+    - OCR com ponto decimal: 700.00, 1.234.567.00 (ponto=decimal, pode ter ponto de milhar)
+    """
     if not text:
         return Decimal('0.00')
     # Remove indicador C/D se presente no final
@@ -207,7 +212,24 @@ def parse_money_value(text: str) -> Decimal:
     cleaned = cleaned.replace("R$", "").replace("   ", "  ").strip()
     is_negative = cleaned.startswith("-") or cleaned.endswith("-")
     cleaned = cleaned.replace("-", "").replace("+", "")
-    cleaned = cleaned.replace(".", "").replace(",", ".")
+    
+    # Detecta formato: se tem vírgula, assume brasileiro (ponto=milhar, vírgula=decimal)
+    # Se só tem pontos, verifica se último ponto tem 2 dígitos depois -> decimal com ponto
+    if ',' in cleaned:
+        # Formato brasileiro: remove pontos de milhar, troca vírgula por ponto
+        cleaned = cleaned.replace(".", "").replace(",", ".")
+    else:
+        # Sem vírgula: pode ser "700.00" ou "1.234.567.00"
+        # Se último ponto tem exatamente 2 dígitos depois, trata como decimal com ponto
+        # Remove pontos de milhar (exceto o último se for decimal)
+        parts = cleaned.split('.')
+        if len(parts) > 1 and len(parts[-1]) == 2:
+            # Último ponto é decimal: junta partes de milhar e mantém último como decimal
+            cleaned = ''.join(parts[:-1]) + '.' + parts[-1]
+        else:
+            # Sem decimal claro: remove todos os pontos (inteiro)
+            cleaned = cleaned.replace(".", "")
+    
     try:
         value = Decimal(cleaned)
         return -value if is_negative else value
@@ -533,6 +555,32 @@ def _is_caixa_balance_line(line: str) -> bool:
 # ===========================================================================
 # PRÉ-PROCESSADOR PARA OCR DO CAIXA (TABELAS COLAPSADAS)
 # ===========================================================================
+def _normalize_br_decimal(text: str) -> str:
+    """
+    Normaliza valores decimais brasileiros no texto OCR.
+    Converte ponto para vírgula como separador decimal (ex: "700.00" -> "700,00").
+    Mantém separadores de milhar (ex: "1.234,56" permanece "1.234,56").
+    """
+    if not text:
+        return text
+    # Padrão: número com ponto como separador decimal (ex: "700.00", "1.234.567.00")
+    # Mas NÃO converte se já tem vírgula como decimal (ex: "1.234,56")
+    # Regex: dígitos, opcional ponto de milhar, ponto decimal seguido de 2 dígitos
+    # Negativo lookahead para evitar converter "1.234,56" (já tem vírgula)
+    def replace_decimal(match):
+        full = match.group(0)
+        # Se já tem vírgula, não mexe
+        if ',' in full:
+            return full
+        # Substitui último ponto por vírgula (separador decimal)
+        return full.replace('.', ',', 1)
+    
+    # Padrão: \d{1,3}(?:\.\d{3})*\.\d{2}  (ex: 700.00, 1.234.567.00)
+    # Mas não captura se seguido de \d (evita capturar meio de número)
+    pattern = r'(?<!\d)(\d{1,3}(?:\.\d{3})*|\d+)\.(\d{2})(?!\d)'
+    return re.sub(pattern, lambda m: f"{m.group(1)},{m.group(2)}", text)
+
+
 def _preprocess_caixa_ocr(text: str) -> str:
     """
     Reconstrói linhas de transação a partir do OCR do Caixa onde as colunas
@@ -549,6 +597,9 @@ def _preprocess_caixa_ocr(text: str) -> str:
     """
     if not text:
         return text
+    
+    # Normaliza decimais com ponto para vírgula ANTES do processamento
+    text = _normalize_br_decimal(text)
     
     lines = text.split('\n')
     processed_lines = []
@@ -580,7 +631,8 @@ def _preprocess_caixa_ocr(text: str) -> str:
             # (evita o bug do regex ancorado em $ que casava "85D C" em vez de "369,85D")
             # Procura valor + saldo (dois valores no final)
             # Primeiro, tenta achar DOIS valores monetários com sufixo C/D no final
-            money_matches = list(re.finditer(r'([-+]?(?:\d{1,3}(?:\.\d{3})+|\d+),\d{2})\s*([CD])?', rest, re.IGNORECASE))
+            # Regex atualizado para aceitar vírgula OU ponto como separador decimal
+            money_matches = list(re.finditer(r'([-+]?(?:\d{1,3}(?:\.\d{3})+|\d+)[.,]\d{2})\s*([CD])?', rest, re.IGNORECASE))
             
             if len(money_matches) >= 2:
                 # Tem pelo menos dois valores - assume que o penúltimo é o valor da transação
@@ -589,8 +641,11 @@ def _preprocess_caixa_ocr(text: str) -> str:
                 saldo_match = money_matches[-1]
                 
                 valor_str = valor_match.group(1)
+                # Normaliza para vírgula
+                valor_str = valor_str.replace('.', ',')
                 valor_suffix = valor_match.group(2).upper() if valor_match.group(2) else ''
                 saldo_str = saldo_match.group(1)
+                saldo_str = saldo_str.replace('.', ',')
                 saldo_suffix = saldo_match.group(2).upper() if saldo_match.group(2) else ''
                 
                 # Remove ambos do resto (do início do penúltimo até o fim)
@@ -616,6 +671,7 @@ def _preprocess_caixa_ocr(text: str) -> str:
                 # Apenas um valor monetário - usa _extract_money_and_indicator logic
                 valor_match = money_matches[0]
                 valor_str = valor_match.group(1)
+                valor_str = valor_str.replace('.', ',')
                 valor_suffix = valor_match.group(2).upper() if valor_match.group(2) else ''
                 
                 desc_part = rest[:valor_match.start()].strip()
@@ -1854,9 +1910,10 @@ def parse_caixa(text: str, bank: str = "caixa", source_file: str = "") -> List[T
     pending_cpf_cnpj = None
     
     # Regex para valores Caixa (com/sem separador de milhar, com/sem decimais, sufixo C/D opcional)
-    # Captura: 10,00 | 1.234,56 | 8000C | 100,00C  + opcional espaço + C/D
+    # Captura: 10,00 | 1.234,56 | 700.00 | 1.234.567,89 | 8000C | 100,00C  + opcional espaço + C/D
+    # Suporta vírgula OU ponto como separador decimal (OCR pode extrair com ponto)
     # NÃO captura inteiros soltos sem sufixo C/D (evita pegar dia/mês da data como "20" de "20/08/2026")
-    CAIXA_MONEY_RE = re.compile(r'(\d{1,3}(?:\.\d{3})+,\d{2}|\d+,\d{2}|\d+[CD])\s*([CD])?', re.IGNORECASE)
+    CAIXA_MONEY_RE = re.compile(r'(\d{1,3}(?:\.\d{3})+[.,]\d{2}|\d+[.,]\d{2}|\d+[CD])\s*([CD])?', re.IGNORECASE)
     # Regex para data no início da linha
     DATE_RE = re.compile(r'^(\d{2}/\d{2}/\d{4})')
     # Tipos de transação Caixa (para inferir crédito/débito)

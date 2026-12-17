@@ -1,27 +1,23 @@
-# Streamlit Configuration for Apuração de Renda
-# Tema e configurações de servidor
+# Streamlit Configuration — Apuração de Renda (Dark Mode Nativo)
+# Compatível com Streamlit 1.63.0 (local) e 1.68.0 (Cloud)
 
 [theme]
-primaryColor = "#1E3A8A"
-backgroundColor = "#FAFAFA"
-secondaryBackgroundColor = "#FFFFFF"
-textColor = "#18181B"
+base = "dark"
+primaryColor = "#7C3AED"
+backgroundColor = "#070614"
+secondaryBackgroundColor = "#13102B"
+textColor = "#F1F5F9"
 font = "sans serif"
 
 [server]
-headless = true
-enableCORS = false
+# CORS habilitado para evitar alerta de segurança no startup (Streamlit 1.63+)
+enableCORS = true
 enableXsrfProtection = true
 maxUploadSize = 200
 maxMessageSize = 200
 
 [browser]
 gatherUsageStats = false
-serverAddress = "localhost"
-serverPort = 8501
-
-[runner]
-magicEnabled = true
 
 [logger]
 level = "info"

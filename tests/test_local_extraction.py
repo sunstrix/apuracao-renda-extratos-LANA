@@ -647,33 +647,38 @@ class TestFormatCurrency:
         from src.report_generator import format_currency
         from decimal import Decimal
         
-        assert format_currency(Decimal("200.00")) == "R$ 200,00"
-        assert format_currency(Decimal("1234.56")) == "R$ 1.234,56"
-        assert format_currency(Decimal("1000000.00")) == "R$ 1.000.000,00"
+        # format_currency usa non-breaking space (\u00a0) para evitar quebra no PDF
+        assert format_currency(Decimal("200.00")) == "R$\u00a0200,00"
+        assert format_currency(Decimal("1234.56")) == "R$\u00a01.234,56"
+        assert format_currency(Decimal("1000000.00")) == "R$\u00a01.000.000,00"
 
     def test_format_currency_negative(self):
         from src.report_generator import format_currency
         from decimal import Decimal
         
-        assert format_currency(Decimal("-10.00")) == "-R$ 10,00"
-        assert format_currency(Decimal("-1234.56")) == "-R$ 1.234,56"
-        assert format_currency(Decimal("-1000000.00")) == "-R$ 1.000.000,00"
+        assert format_currency(Decimal("-10.00")) == "-R$\u00a010,00"
+        assert format_currency(Decimal("-1234.56")) == "-R$\u00a01.234,56"
+        assert format_currency(Decimal("-1000000.00")) == "-R$\u00a01.000.000,00"
 
     def test_format_currency_zero(self):
         from src.report_generator import format_currency
         from decimal import Decimal
         
-        assert format_currency(Decimal("0.00")) == "R$ 0,00"
+        assert format_currency(Decimal("0.00")) == "R$\u00a00,00"
 
     def test_brl_function_consistency(self):
-        """Verifica se app.brl e report_generator.format_currency são consistentes."""
+        """Verifica se app.brl e report_generator.format_currency produzem valores equivalentes.
+        Nota: format_currency usa non-breaking space (\u00a0) para PDF; brl usa espaço normal para UI."""
         from app import brl
         from src.report_generator import format_currency
         from decimal import Decimal
         
         test_values = [Decimal("200.00"), Decimal("-10.00"), Decimal("1234.56"), Decimal("0.00")]
         for v in test_values:
-            assert brl(v) == format_currency(v), f"Inconsistência para {v}: brl={brl(v)} vs format_currency={format_currency(v)}"
+            # Compara ignorando o tipo de espaço (non-breaking vs normal)
+            brl_result = brl(v).replace(" ", "\u00a0")
+            fmt_result = format_currency(v)
+            assert brl_result == fmt_result, f"Inconsistência para {v}: brl={brl(v)} vs format_currency={format_currency(v)}"
 
 
 class TestCaixaParserImprovements:

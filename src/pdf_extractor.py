@@ -27,6 +27,7 @@ import unicodedata
 import hashlib
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from typing import List, Dict, Any, Optional, Tuple
+from collections import defaultdict
 
 import pdfplumber
 
@@ -199,6 +200,95 @@ def _extract_text_ordered_fitz(page) -> str:
         logger.warning(f"Falha na extração ordenada fitz, usando fallback: {e}")
         return page.get_text("text", sort=True)
 
+
+def _extract_structured_caixa_fitz(page) -> List[Dict[str, str]]:
+    """
+    Extrai texto do PyMuPDF para extratos Caixa usando coordenadas (x, y).
+    Reconstrói as 7 colunas da tabela Caixa: Data, Histórico/Complemento, Favorecido, CPF/CNPJ, Valor, Saldo.
+    
+    Returns:
+        Lista de dicionários com chaves: 'data', 'historico', 'favorecido', 'cpf_cnpj', 'valor', 'saldo', 'raw_line'
+    """
+    try:
+        words = page.get_text("words")  # [(x0, y0, x1, y1, word, block_no, line_no, word_no), ...]
+        if not words:
+            return []
+        
+        # Agrupa palavras por linha (tolerância Y = 4pt)
+        Y_TOLERANCE = 4.0
+        lines_dict = {}
+        for w in words:
+            x0, y0, x1, y1, word = w[0], w[1], w[2], w[3], w[4]
+            y_center = (y0 + y1) / 2
+            # Encontra linha existente próxima ou cria nova
+            matched_y = None
+            for existing_y in lines_dict.keys():
+                if abs(y_center - existing_y) <= Y_TOLERANCE:
+                    matched_y = existing_y
+                    break
+            if matched_y is None:
+                matched_y = y_center
+                lines_dict[matched_y] = []
+            lines_dict[matched_y].append((x0, word))
+        
+        # Ordena linhas por Y (top to bottom)
+        sorted_lines = sorted(lines_dict.items(), key=lambda item: item[0])
+        
+        # Detecta colunas Caixa pela posição X média dos headers
+        # Headers típicos: Data(~50), Histórico(~120), Favorecido(~300), CPF/CNPJ(~450), Valor(~520), Saldo(~580)
+        # Usa heurística baseada na primeira linha que contém headers
+        col_boundaries = None
+        for y, words_in_line in sorted_lines[:20]:  # Verifica primeiras 20 linhas para achar header
+            words_sorted = sorted(words_in_line, key=lambda w: w[0])
+            text_line = " ".join([w[1] for w in words_sorted])
+            if any(h in text_line.upper() for h in ["HISTÓRICO", "FAVORECIDO", "CPF/CNPJ", "VALOR", "SALDO"]):
+                # Encontrou linha de header - calcula boundaries
+                xs = [w[0] for w in words_sorted]
+                col_boundaries = []
+                for i in range(len(xs) - 1):
+                    col_boundaries.append((xs[i] + xs[i+1]) / 2)
+                # Adiciona boundary inicial e final
+                col_boundaries = [0] + col_boundaries + [1000]
+                break
+        
+        # Fallback: usa colunas padrão Caixa se não detectou header
+        if col_boundaries is None:
+            col_boundaries = [0, 80, 200, 380, 480, 550, 620, 1000]
+        
+        # Reconstrói linhas estruturadas
+        structured_rows = []
+        for y, words_in_line in sorted_lines:
+            words_sorted = sorted(words_in_line, key=lambda w: w[0])
+            cells = [""] * (len(col_boundaries) - 1)
+            for x0, word in words_sorted:
+                # Encontra coluna correta
+                col_idx = 0
+                for i, boundary in enumerate(col_boundaries[1:], 1):
+                    if x0 < boundary:
+                        col_idx = i - 1
+                        break
+                if col_idx >= len(cells):
+                    col_idx = len(cells) - 1
+                cells[col_idx] += word + " "
+            
+            # Limpa células
+            cells = [c.strip() for c in cells]
+            if any(cells):  # Só adiciona se houver conteúdo
+                structured_rows.append({
+                    "data": cells[0] if len(cells) > 0 else "",
+                    "historico": cells[1] if len(cells) > 1 else "",
+                    "favorecido": cells[2] if len(cells) > 2 else "",
+                    "cpf_cnpj": cells[3] if len(cells) > 3 else "",
+                    "valor": cells[4] if len(cells) > 4 else "",
+                    "saldo": cells[5] if len(cells) > 5 else "",
+                    "raw_line": " | ".join(cells)
+                })
+        
+        return structured_rows
+    except Exception as e:
+        logger.warning(f"Falha na extração estruturada Caixa fitz: {e}")
+        return []
+
 def _extract_text_ordered_pdfplumber(page) -> str:
     """
     Extrai texto do pdfplumber respeitando a ordem visual (top-to-bottom).
@@ -227,6 +317,83 @@ def _extract_text_ordered_pdfplumber(page) -> str:
     except Exception as e:
         logger.warning(f"Falha na extração ordenada pdfplumber, usando fallback: {e}")
         return page.extract_text() or ""
+
+
+def _extract_structured_caixa_pdfplumber(page) -> List[Dict[str, str]]:
+    """
+    Extrai texto do pdfplumber para extratos Caixa usando coordenadas (x, y).
+    Reconstrói as 7 colunas da tabela Caixa.
+    """
+    try:
+        words = page.extract_words(keep_blank_chars=True, use_text_flow=True)
+        if not words:
+            return []
+        
+        # Agrupa palavras por linha (tolerância Y = 3pt)
+        Y_TOLERANCE = 3.0
+        lines_dict = {}
+        for w in words:
+            y_center = (w["top"] + w["bottom"]) / 2
+            matched_y = None
+            for existing_y in lines_dict.keys():
+                if abs(y_center - existing_y) <= Y_TOLERANCE:
+                    matched_y = existing_y
+                    break
+            if matched_y is None:
+                matched_y = y_center
+                lines_dict[matched_y] = []
+            lines_dict[matched_y].append((w["x0"], w["text"]))
+        
+        # Ordena linhas por Y
+        sorted_lines = sorted(lines_dict.items(), key=lambda item: item[0])
+        
+        # Detecta colunas pela linha de header
+        col_boundaries = None
+        for y, words_in_line in sorted_lines[:20]:
+            words_sorted = sorted(words_in_line, key=lambda w: w[0])
+            text_line = " ".join([w[1] for w in words_sorted])
+            if any(h in text_line.upper() for h in ["HISTÓRICO", "FAVORECIDO", "CPF/CNPJ", "VALOR", "SALDO"]):
+                xs = [w[0] for w in words_sorted]
+                col_boundaries = [0]
+                for i in range(len(xs) - 1):
+                    col_boundaries.append((xs[i] + xs[i+1]) / 2)
+                col_boundaries.append(1000)
+                break
+        
+        if col_boundaries is None:
+            col_boundaries = [0, 80, 200, 380, 480, 550, 620, 1000]
+        
+        # Reconstrói linhas estruturadas
+        structured_rows = []
+        for y, words_in_line in sorted_lines:
+            words_sorted = sorted(words_in_line, key=lambda w: w[0])
+            cells = [""] * (len(col_boundaries) - 1)
+            for x0, word in words_sorted:
+                col_idx = 0
+                for i, boundary in enumerate(col_boundaries[1:], 1):
+                    if x0 < boundary:
+                        col_idx = i - 1
+                        break
+                if col_idx >= len(cells):
+                    col_idx = len(cells) - 1
+                cells[col_idx] += word + " "
+            
+            cells = [c.strip() for c in cells]
+            if any(cells):
+                structured_rows.append({
+                    "data": cells[0] if len(cells) > 0 else "",
+                    "historico": cells[1] if len(cells) > 1 else "",
+                    "favorecido": cells[2] if len(cells) > 2 else "",
+                    "cpf_cnpj": cells[3] if len(cells) > 3 else "",
+                    "valor": cells[4] if len(cells) > 4 else "",
+                    "saldo": cells[5] if len(cells) > 5 else "",
+                    "raw_line": " | ".join(cells)
+                })
+        
+        return structured_rows
+    except Exception as e:
+        logger.warning(f"Falha na extração estruturada Caixa pdfplumber: {e}")
+        return []
 
 def _dump_debug_text(source_name: str, pages_text: List[str], origin: str) -> None:
     """
@@ -759,6 +926,31 @@ def _extract_text_from_pdf_impl(file_bytes: bytes, source_name: str) -> List[str
     if not has_text:
         logger.info(f"PDF sem camada de texto detectada. Partindo direto para OCR.")
 
+    # DETECÇÃO ESPECIAL CAIXA: Tenta extração estruturada primeiro
+    # Verifica se é extrato Caixa pelo nome do arquivo ou conteúdo inicial
+    is_caixa = False
+    try:
+        with fitz.open(stream=file_bytes, filetype="pdf") as doc:
+            if not doc.needs_pass and len(doc) > 0:
+                first_page_text = doc[0].get_text("text", sort=True)[:2000]
+                if any(kw in first_page_text.upper() for kw in ["CAIXA", "CEF", "CAIXA ECONÔMICA", "EXTRATO POR PERÍODO"]):
+                    is_caixa = True
+    except Exception:
+        pass
+    
+    if is_caixa:
+        logger.info(f"Extrato Caixa detectado - usando extração estruturada por coordenadas (x, y)")
+        structured_pages = _extract_structured_caixa(file_bytes, source_name)
+        if structured_pages:
+            _dump_debug_text(source_name, structured_pages, "caixa_structured")
+            logger.info(f"Extração estruturada Caixa bem-sucedida: {len(structured_pages)} páginas")
+            return structured_pages
+
+    # PERF-3: Verificação rápida de texto antes de qualquer extração
+    has_text = pdf_has_text(file_bytes)
+    if not has_text:
+        logger.info(f"PDF sem camada de texto detectada. Partindo direto para OCR.")
+
     # Camada 1: PyMuPDF (fitz) - MAIS RÁPIDO para texto puro
     if has_text:
         try:
@@ -866,12 +1058,76 @@ def _extract_text_from_pdf_impl(file_bytes: bytes, source_name: str) -> List[str
                     f"Considere usar a extração via Gemini ou dividir o arquivo.]"
                 )
         
-        _dump_debug_text(source_name, pages_text, f"ocr_{ocr_lang}")
-        logger.info(f"Extração bem-sucedida via OCR paralelo ({ocr_lang}, {len(pages_text)} páginas)")
+        _dump_debug_text(source_name, pages_text, "ocr")
+        logger.info(f"Extração bem-sucedida via OCR (paralelo): {len(pages_text)} páginas")
         return pages_text
     except Exception as e:
-        logger.error(f"Falha crítica na extração via OCR paralelo: {e}")
+        logger.error(f"Falha na extração via OCR: {e}")
         return []
+
+
+def _structured_rows_to_text(structured_rows: List[Dict[str, str]]) -> str:
+    """
+    Converte linhas estruturadas Caixa de volta para formato texto compatível com parsers existentes.
+    Mantém compatibilidade com parsers existentes que esperam formato texto linear.
+    """
+    lines = []
+    for row in structured_rows:
+        parts = []
+        if row.get("data"):
+            parts.append(row["data"])
+        if row.get("historico"):
+            parts.append(row["historico"])
+        if row.get("favorecido"):
+            parts.append(row["favorecido"])
+        if row.get("cpf_cnpj"):
+            parts.append(row["cpf_cnpj"])
+        if row.get("valor"):
+            parts.append(row["valor"])
+        if row.get("saldo"):
+            parts.append(f"Saldo: {row['saldo']}")
+        if parts:
+            lines.append(" ".join(parts))
+    return "\n".join(lines)
+
+
+def _extract_structured_caixa(file_bytes: bytes, source_name: str) -> List[str]:
+    """
+    Extrai texto estruturado para extratos Caixa usando coordenadas (x, y).
+    Tenta PyMuPDF primeiro, depois pdfplumber.
+    """
+    # Tenta PyMuPDF primeiro
+    try:
+        with fitz.open(stream=file_bytes, filetype="pdf") as doc:
+            if not doc.needs_pass:
+                all_structured = []
+                for page in doc:
+                    structured = _extract_structured_caixa_fitz(page)
+                    if structured:
+                        all_structured.extend(structured)
+                if all_structured:
+                    logger.info(f"Extração estruturada Caixa via PyMuPDF: {len(all_structured)} linhas")
+                    return [_structured_rows_to_text(all_structured)]
+    except Exception as e:
+        logger.warning(f"Falha na extração estruturada PyMuPDF: {e}")
+    
+    # Fallback pdfplumber
+    try:
+        with pdfplumber.open(io.BytesIO(file_bytes)) as pdf:
+            if not getattr(pdf, "is_encrypted", False):
+                all_structured = []
+                for page in pdf.pages:
+                    structured = _extract_structured_caixa_pdfplumber(page)
+                    if structured:
+                        all_structured.extend(structured)
+                if all_structured:
+                    logger.info(f"Extração estruturada Caixa via pdfplumber: {len(all_structured)} linhas")
+                    return [_structured_rows_to_text(all_structured)]
+    except Exception as e:
+        logger.warning(f"Falha na extração estruturada pdfplumber: {e}")
+    
+    return []
+
 
 # PERF-2: Cache com @st.cache_data para evitar reprocessamento
 # PERF-7: Cache persistente SHA-256 (cache_manager) + cache de sessão (@st.cache_data)

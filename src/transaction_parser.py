@@ -352,7 +352,10 @@ def normalize_ocr_text(text: str) -> str:
     2. Separa transições minúscula→MAIÚSCULA (ex: "enviadoPIX" -> "enviado PIX")
     3. Separa palavras-chave financeiras coladas
     4. Remove prefixos numéricos de data/hora no início (ex: "2308 PIX" -> "PIX")
-    5. Limpa espaços múltiplos
+    5. Remove números de documento no início (ex: "2008 PIX ENVIADO" -> "PIX ENVIADO")
+    6. Remove pipes/timestamps finais (ex: "18:30:08|" -> "")
+    7. Remove "$" solto e "R$" quebrado
+    8. Limpa espaços múltiplos
     """
     if not text:
         return ""
@@ -380,7 +383,19 @@ def normalize_ocr_text(text: str) -> str:
     # Padrão: 4-6 dígitos no início seguidos de espaço e palavra
     text = re.sub(r'^\d{4,6}\s+', '', text)
     
-    # 5. Limpa espaços múltiplos
+    # 5. Remove números de documento no início (ex: "2008 PIX ENVIADO" -> "PIX ENVIADO")
+    # Padrão: 3-6 dígitos no início seguidos de espaço (cobre números de documento curtos)
+    text = re.sub(r'^\d{3,6}\s+', '', text)
+    
+    # 6. Remove pipes/timestamps finais (ex: "18:30:08|" ou "18:30|" ou "|")
+    text = re.sub(r'\s*\d{1,2}:\d{2}(?::\d{2})?\s*\|?\s*$', '', text)
+    text = re.sub(r'\s*\|\s*$', '', text)
+    
+    # 7. Remove "$" solto e "R$" quebrado
+    text = re.sub(r'\$\s*', '', text)
+    text = re.sub(r'R\$\s*', '', text)
+    
+    # 8. Limpa espaços múltiplos
     text = re.sub(r'\s+', ' ', text).strip()
     
     return text
@@ -437,6 +452,13 @@ def _clean_description(line: str, date_str: str, amount_str: str) -> str:
     if amount_str:
         desc = desc.replace(amount_str, "", 1)
     desc = desc.replace("R$", "")
+    # Remove "$" solto
+    desc = re.sub(r'\$\s*', '', desc)
+    # Remove números de documento no início (ex: "2008 PIX ENVIADO" -> "PIX ENVIADO")
+    desc = re.sub(r'^\d{3,6}\s+', '', desc)
+    # Remove pipes/timestamps finais (ex: "18:30:08|" ou "18:30|" ou "|")
+    desc = re.sub(r'\s*\d{1,2}:\d{2}(?::\d{2})?\s*\|?\s*$', '', desc)
+    desc = re.sub(r'\s*\|\s*$', '', desc)
     return re.sub(r'\s+', ' ', desc).strip(" -–|*")
 
 
@@ -1797,8 +1819,18 @@ def parse_santander(text: str, bank: str = "santander", source_file: str = "") -
 # - Saldo: "SALDO DIA", "SALDO ANTERIOR" com valores
 # - CPF/CNPJ mascarados em linhas separadas
 def parse_caixa(text: str, bank: str = "caixa", source_file: str = "") -> List[Transaction]:
-    # PRÉ-PROCESSAMENTO: Reconstrói linhas de OCR com tabelas colapsadas
+    """
+    Parser para extratos Caixa.
+    Suporta dois formatos:
+    1. Formato legado (pré-processado por _preprocess_caixa_ocr): linhas únicas com todas as colunas
+    2. Formato estruturado (do extrator PDF posicional): linhas separadas para CPF/CNPJ e Saldo
+    """
+    # PRÉ-PROCESSAMENTO: Reconstrói linhas de OCR com tabelas colapsadas (apenas para formato legado)
     text = _preprocess_caixa_ocr(text)
+    
+    # DETECTA FORMATO ESTRUTURADO NOVO (linhas "CPF/CNPJ:" e "Saldo:" separadas)
+    lines = [ln.strip() for ln in (text or "").splitlines()]
+    is_structured_format = any("CPF/CNPJ:" in line for line in lines) or any("Saldo:" in line for line in lines)
     
     transactions: List[Transaction] = []
     lines = [ln.strip() for ln in (text or "").splitlines()]
@@ -1855,6 +1887,14 @@ def parse_caixa(text: str, bank: str = "caixa", source_file: str = "") -> List[T
         if low.startswith(('pagina', 'página', 'alô caixa', 'sac caixa', 'ouvidoria', 'pessoas com deficiência')):
             continue
         
+        # Pula cabeçalhos de período Caixa (ex: "Fevereiro até 28/02/2026", "Agosto | até 21/08/2026")
+        if re.match(r'^\s*\w+\s+(at[ée]\s*|\|\s*at[ée]\s*)\d{1,2}/\d{1,2}/\d{2,4}', line, re.IGNORECASE):
+            continue
+        
+        # Pula linhas "Saldo:" e "CPF/CNPJ:" no formato estruturado (são processadas junto com a transação)
+        if is_structured_format and (line.startswith("Saldo:") or line.startswith("CPF/CNPJ:")):
+            continue
+        
         # Captura favorecido (contraparte) - aparece em linha separada após a transação
         if pending_favorecido is None and not DATE_RE.match(line) and not CAIXA_MONEY_RE.search(line):
             # Linha que parece nome de favorecido (letras, sem data/valor no início)
@@ -1864,7 +1904,7 @@ def parse_caixa(text: str, bank: str = "caixa", source_file: str = "") -> List[T
                     pending_favorecido = line
             continue
         
-        # Captura CPF/CNPJ mascarado
+        # Captura CPF/CNPJ mascarado (formato legado: linha só com **xxx.xxx/0**)
         if pending_cpf_cnpj is None and re.search(r'\*\d{3}[\./]\d{3}[\./]', line):
             pending_cpf_cnpj = line
             continue

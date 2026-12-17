@@ -92,7 +92,7 @@ WHITE = colors.white
 AUTORIA_CREDITO = "Desenvolvido por Lana Gleizi Vieira Paes"
 
 NOTA_CONFIRMACAO_MANUAL = (
-    "* sinal de crédito/débito confirmado manualmente pelo operador"
+    "Lançamentos marcados com * (asterisco) tiveram o sinal confirmado manualmente pelo operador"
 )
 # FIX H (RODADA GEMINI): nota de rastreabilidade da extração via IA.
 NOTA_EXTRACAO_IA = (
@@ -122,6 +122,8 @@ def format_currency(value) -> str:
     Formata valor monetário em R$ com separadores pt-BR (R$ 1.234,56 / -R$ 10,00).
     Compatível com Decimal, float e int.
     BUG 3 FIX: Usa _to_decimal() como camada de defesa contra tipos inválidos.
+    CORREÇÃO CRÍTICA PDF: Usa non-breaking space (\u00a0) entre R$ e valor para
+    impedir quebra de linha entre "-R$" e "20,00" no ReportLab.
     """
     v = _to_decimal(value)
     # Formata com 2 casas decimais - usa formatação manual para controle total
@@ -129,7 +131,8 @@ def format_currency(value) -> str:
     abs_v = abs(v)
     # Formata com separador de milhar (.) e decimal (,)
     formatted = f"{abs_v:,.2f}".replace(",", "X").replace(".", ",").replace("X", ".")
-    return f"{sign}R$ {formatted}"
+    # Non-breaking space (\u00a0) entre R$ e valor para evitar quebra no PDF
+    return f"{sign}R$\u00a0{formatted}"
 
 def format_date(date_obj) -> str:
     return date_obj.strftime("%d/%m/%Y")
@@ -177,7 +180,8 @@ def _canary_negative_valid(tx) -> None:
 def _build_cell_styles() -> Dict[str, ParagraphStyle]:
     base = getSampleStyleSheet()
     cell = ParagraphStyle("Cell", parent=base["Normal"], fontName="Helvetica",
-                          fontSize=7.5, leading=9.5, textColor=GRAY_TEXT)
+                          fontSize=7.5, leading=9.5, textColor=GRAY_TEXT,
+                          wordWrap='CJK', splitLongWords=True)
     return {
         "cell_l": cell,
         "cell_c": ParagraphStyle("CellC", parent=cell, alignment=TA_CENTER),
@@ -329,7 +333,7 @@ def generate_report(metrics: Dict[str, Any], holder_name: str,
          Paragraph(f"<b>{format_currency(metrics.get('media_mensal_geral', Decimal('0.00')))}</b>", kpi_value_style),
          Paragraph(f"<b>{format_currency(metrics.get('media_meses_completos', Decimal('0.00')))}</b>", kpi_value_style)],
     ]
-    kpi_table = Table(kpi_data, colWidths=[5.5 * cm] * 3)
+    kpi_table = Table(kpi_data, colWidths=[5.5 * cm] * 3, splitByRow=0)
     kpi_table.setStyle(TableStyle([
         ("BACKGROUND", (0, 0), (-1, -1), LIGHT_BLUE),
         ("GRID", (0, 0), (-1, -1), 1, WHITE),
@@ -365,7 +369,7 @@ def generate_report(metrics: Dict[str, Any], holder_name: str,
         Paragraph(f"<b>{total_qtd_check}</b>", S["tot_c"]),
         Paragraph(f"<b>{format_currency(metrics.get('total_geral', Decimal('0.00')))}</b>", S["tot_r"]),
     ])
-    resumo_table = Table(resumo_data, colWidths=[3 * cm, 3 * cm, 4.5 * cm, 5 * cm], repeatRows=1)
+    resumo_table = Table(resumo_data, colWidths=[3 * cm, 3 * cm, 4.5 * cm, 5 * cm], repeatRows=1, splitByRow=0)
     resumo_table.setStyle(TableStyle(_zebra([
         ("BACKGROUND", (0, 0), (-1, 0), PRIMARY_BLUE),
         ("BACKGROUND", (0, len(resumo_data) - 1), (-1, len(resumo_data) - 1), LIGHT_BLUE),
@@ -432,7 +436,7 @@ def generate_report(metrics: Dict[str, Any], holder_name: str,
                 Paragraph(f"<b>Total do Mês ({mes_nome}/{year})</b>", S["cell_l"]),
                 Paragraph(f"<b>{format_currency(subtotal)}</b>", S["cell_r"]),
             ])
-            detail_table = Table(detail_data, colWidths=[2.5 * cm, 11 * cm, 3.5 * cm], repeatRows=1)
+            detail_table = Table(detail_data, colWidths=[2.5 * cm, 11 * cm, 3.5 * cm], repeatRows=1, splitByRow=0)
             detail_table.setStyle(TableStyle(_zebra([
                 ("BACKGROUND", (0, 0), (-1, 0), PRIMARY_BLUE),
                 ("BACKGROUND", (0, len(detail_data) - 1), (-1, len(detail_data) - 1), LIGHT_BLUE),
@@ -469,7 +473,7 @@ def generate_report(metrics: Dict[str, Any], holder_name: str,
                 Paragraph("<b>Subtotal (Data Pendente)</b>", S["cell_l"]),
                 Paragraph(f"<b>{format_currency(pending_subtotal)}</b>", S["cell_r"]),
             ])
-            pending_table = Table(pending_data, colWidths=[13.5 * cm, 3.5 * cm], repeatRows=1)
+            pending_table = Table(pending_data, colWidths=[13.5 * cm, 3.5 * cm], repeatRows=1, splitByRow=0)
             pending_table.setStyle(TableStyle(_zebra([
                 ("BACKGROUND", (0, 0), (-1, 0), PRIMARY_BLUE),
                 ("BACKGROUND", (0, len(pending_data) - 1), (-1, len(pending_data) - 1), LIGHT_BLUE),
@@ -509,7 +513,7 @@ def generate_report(metrics: Dict[str, Any], holder_name: str,
                 Paragraph(escape(item["reason"] or "-"), S["cell_l"]),
                 Paragraph(format_currency(item["amount"]), S["cell_r"]),
             ])
-        audit_table = Table(audit_data, colWidths=[2.5 * cm, 6.5 * cm, 5.5 * cm, 3 * cm], repeatRows=1)
+        audit_table = Table(audit_data, colWidths=[2.5 * cm, 6.5 * cm, 5.5 * cm, 3 * cm], repeatRows=1, splitByRow=0)
         audit_table.setStyle(TableStyle(_zebra([
             ("BACKGROUND", (0, 0), (-1, 0), PRIMARY_BLUE),
         ], len(audit_data))))
@@ -522,8 +526,7 @@ def generate_report(metrics: Dict[str, Any], holder_name: str,
     if review is not None:
         story.append(Spacer(1, 0.4 * cm))
         story.append(Paragraph(
-            f"Rastreabilidade da Revisão Manual: {review[0]} lançamento(s) confirmado(s) "
-            f"manualmente como renda • {review[1]} exclusão(ões) manuais ou pendentes de revisão.",
+            f"Rastreabilidade da Revisão Manual: {review[0]} confirmados • {review[1]} exclusões",
             S["note"],
         ))
 
@@ -533,11 +536,12 @@ def generate_report(metrics: Dict[str, Any], holder_name: str,
     footer_text = (
         "<b>Nota Metodológica:</b> Este relatório consolida entradas financeiras identificadas nos "
         "extratos fornecidos, excluindo: (1) transferências de mesma titularidade (quando o nome "
-        "do titular aparece na contraparte); (2) rendimentos/resgastes de aplicações financeiras; "
-        "(3) créditos de jogos/apostas; e (4) quaisquer lançamentos de débito/compra. "
+        "do titular aparece na contraparte); (2) rendimentos/resgates de aplicações financeiras "
+        "(rendimentos, juros, correção monetária); (3) créditos de jogos/apostas; e (4) quaisquer "
+        "lançamentos de débito/compra. "
         "A 'Média Meses Completos' considera apenas períodos com mais de 20 dias de extrato cobertos. "
-        "Lançamentos marcados com '*' tiveram o sinal confirmado manualmente pelo operador. "
-        "Lançamentos marcados com '[IA]' foram extraídos via IA (Gemini) e validados contra "
+        "Lançamentos marcados com <b>*</b> (asterisco) tiveram o sinal confirmado manualmente pelo operador. "
+        "Lançamentos marcados com <b>[IA]</b> foram extraídos via IA (Gemini) e validados contra "
         "os somatórios impressos pelo banco."
     )
     story.append(Paragraph(footer_text, footer_style))
@@ -595,8 +599,7 @@ def generate_excel(metrics: Dict[str, Any], holder_name: str = "",
     # FIX F (rodada 2): rastreabilidade da revisão manual no Excel.
     review = _review_summary(metrics)
     if review is not None:
-        ws1.append(["Revisão Manual (confirmados como renda)", "", review[0], ""])
-        ws1.append(["Revisão Manual (exclusões/pendentes)", "", review[1], ""])
+        ws1.append(["Rastreabilidade da Revisão Manual", f"{review[0]} confirmados • {review[1]} exclusões", "", ""])
 
     # FIX H (RODADA GEMINI): contagem de extração via IA no resumo.
     if ia_total > 0:
@@ -674,8 +677,7 @@ def generate_csv(metrics: Dict[str, Any]) -> bytes:
     # FIX F (rodada 2): rastreabilidade da revisão manual no CSV.
     review = _review_summary(metrics)
     if review is not None:
-        w.writerow(["REVISÃO MANUAL", "Confirmados como renda", review[0], ""])
-        w.writerow(["REVISÃO MANUAL", "Exclusões/pendentes", review[1], ""])
+        w.writerow(["RASTREABILIDADE DA REVISÃO MANUAL", f"{review[0]} confirmados • {review[1]} exclusões", "", ""])
 
     # FIX H (RODADA GEMINI): contagem de extração via IA no CSV.
     ia_total = sum(1 for t in metrics.get("entradas_validas", []) if _is_gemini(t))

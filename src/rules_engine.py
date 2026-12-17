@@ -259,6 +259,10 @@ def evaluate_transaction(
     # seja None/True mas o amount tenha sido parseado como negativo).
     if transaction.amount < 0:
         return True, "Lançamento com valor negativo (não é entrada de renda)"
+    
+    # 3c) Excluir valores zerados (R$ 0,00) - não são renda
+    if transaction.amount == 0:
+        return True, "Lançamento com valor zero (R$ 0,00)"
 
     # FIX E (rodada 2): CANÁRIO de inconsistência de sinal.
     # Contrato do sistema: is_credit=True => amount > 0.

@@ -96,6 +96,7 @@ def brl(value) -> str:
     """
     Formata valor monetário em R$ com separadores pt-BR (R$ 1.234,56 / -R$ 10,00).
     BUG 3 FIX: Suporta Decimal nativamente (sem conversão para float).
+    Usa non-breaking space (\u00a0) para consistência com format_currency e evitar quebra de linha no PDF.
     """
     try:
         if isinstance(value, Decimal):
@@ -109,7 +110,8 @@ def brl(value) -> str:
     abs_v = abs(v)
     # Formata com separador de milhar (.) e decimal (,)
     formatted = f"{abs_v:,.2f}".replace(",", "X").replace(".", ",").replace("X", ".")
-    return f"{sign}R$ {formatted}"
+    # Non-breaking space (\u00a0) entre R$ e valor para consistência com format_currency e evitar quebra no PDF
+    return f"{sign}R$\u00a0{formatted}"
 
 def try_detect_holder_name(text_pages) -> str:
     """
@@ -286,6 +288,7 @@ def render_hero_section(extraction_mode: str = "local", gemini_ok: bool = False)
     
     CORREÇÃO: HTML compacto sem indentação para evitar vazamento de código no Markdown
     (textwrap.dedent com 4+ espaços no início da linha vira bloco de código).
+    Layout flex: ícone + texto à esquerda, badge à direita (alinhado no fluxo).
     """
     mode_badges = {
         "local": ("badge-info", "⚡ Modo Local Instantâneo", ""),
@@ -294,7 +297,7 @@ def render_hero_section(extraction_mode: str = "local", gemini_ok: bool = False)
     }
     badge_class, badge_text, badge_dot = mode_badges.get(extraction_mode, ("badge-info", "Modo Local", ""))
     
-    # HTML em linha única (compacto) - NENHUMA linha começa com 4+ espaços
+    # HTML compacto - layout flex com badge no fluxo (não abaixo do ícone)
     html = (
         '<div class="app-header">'
         '<div class="app-header-content">'
@@ -614,7 +617,7 @@ def main():
         df_raw = pd.DataFrame([{
             "Data": t.date.strftime("%d/%m/%Y"),
             "Descrição": t.description,
-            "Valor": t.amount,
+            "Valor": brl(t.amount),
             "Banco": bank_display_name(t.bank) if t.bank else "-",
             "Arquivo": t.source_file or "-",
         } for t in raw])
@@ -792,6 +795,8 @@ def main():
             if metrics["resumo_mensal"]:
                 df_resumo = pd.DataFrame(metrics["resumo_mensal"])
                 df_resumo.columns = ["Mês/Ano", "Dias Cobertos", "Qtd Entradas Válidas", "Total Válido Mensal"]
+                # Formatar valores em R$ brasileiro
+                df_resumo["Total Válido Mensal"] = df_resumo["Total Válido Mensal"].apply(brl)
                 st.dataframe(df_resumo, width="stretch")
             else:
                 st.info("Nenhum dado mensal consolidado disponível.")
@@ -801,7 +806,7 @@ def main():
                 df_validas = pd.DataFrame([{
                     "Data": t.date.strftime("%d/%m/%Y"),
                     "Descrição": t.description,
-                    "Valor": t.amount,
+                    "Valor": brl(t.amount),
                 } for t in metrics["entradas_validas"]])
                 st.dataframe(df_validas, width="stretch")
             else:
@@ -812,7 +817,14 @@ def main():
                 df_exc = pd.DataFrame(metrics["entradas_excluidas"])
                 df_exc["date"] = pd.to_datetime(df_exc["date"]).dt.strftime("%d/%m/%Y")
                 df_exc.columns = ["Data", "Descrição Original", "Regra de Exclusão", "Valor"]
-                st.dataframe(df_exc, width="stretch")
+                # Formatar valores em R$ brasileiro
+                df_exc["Valor"] = df_exc["Valor"].apply(brl)
+                st.dataframe(df_exc, width="stretch", column_config={
+                    "Data": st.column_config.TextColumn("Data", width="small"),
+                    "Descrição Original": st.column_config.TextColumn("Descrição Original", width="large"),
+                    "Regra de Exclusão": st.column_config.TextColumn("Regra de Exclusão", width="large"),
+                    "Valor": st.column_config.TextColumn("Valor", width="small"),
+                })
             else:
                 st.info("Nenhum valor excluído.")
                 

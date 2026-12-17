@@ -40,7 +40,7 @@ import unicodedata
 import logging
 from typing import Dict, List, Optional, Tuple
 
-from src.transaction_parser import Transaction
+from src.transaction_parser import Transaction, normalize_ocr_text
 
 logger = logging.getLogger(__name__)
 
@@ -252,8 +252,11 @@ def evaluate_transaction(
         )
 
     # 4) Regras automáticas por palavras-chave (com fronteira de palavra).
+    # CORREÇÃO: Aplica normalização de OCR ANTES da normalização de texto padrão
+    # para separar palavras coladas (ex: "PIXENVIADO" -> "PIX ENVIADO") e melhorar matching.
     keywords = load_exclusion_keywords()
-    norm = normalize_text(transaction.description)
+    desc_for_matching = normalize_ocr_text(transaction.description)
+    norm = normalize_text(desc_for_matching)
     
     for word in keywords.get("same_ownership", []):
         if _keyword_matches(word, norm):

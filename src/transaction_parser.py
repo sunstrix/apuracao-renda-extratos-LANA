@@ -52,6 +52,9 @@ class Transaction:
     source_file: str = ""
     needs_review: bool = False
     manually_confirmed: bool = False
+    # CORREÇÃO: Flag para datas corrompidas/ilegíveis pelo OCR que não puderam ser corrigidas
+    # Quando True, a data é um sentinela (1900-01-01) e a transação requer revisão humana
+    date_pending_review: bool = False
 
 # ---------------------------------------------------------------------------
 # Constantes compartilhadas
@@ -160,13 +163,16 @@ def _extract_money_and_indicator(line: str) -> Tuple[Optional[str], Optional[str
       "1.234,56 C" -> ("1.234,56", "C")
       "-20,00" -> ("-20,00", None)
       "+1.280,00" -> ("1.280,00", None)
+      "1.234,56-" -> ("1.234,56-", None)  # Sinal trailing
+      "1.234,56+" -> ("1.234,56+", None)  # Sinal trailing
     """
     if not line:
         return None, None
     
     # Procura padrão: valor monetário + indicador opcional C/D (mesmo colado ou com espaço)
-    # Padrão: número com vírgula decimal + opcional C/D
-    matches = list(re.finditer(r'([-+]?(?:\d{1,3}(?:\.\d{3})+|\d+),\d{2})\s*([CD])?', line, re.IGNORECASE))
+    # Padrão: número com vírgula decimal + opcional sinal trailing (+/-) + opcional C/D
+    # Captura: grupo1=valor (com sinal leading/trailing), grupo2=indicador C/D
+    matches = list(re.finditer(r'([-+]?(?:\d{1,3}(?:\.\d{3})+|\d+),\d{2}[-+]?)\s*([CD])?', line, re.IGNORECASE))
     if not matches:
         return None, None
     
@@ -460,23 +466,25 @@ def _preprocess_caixa_ocr(text: str) -> str:
             date_str = caixa_line_pattern.group(1)
             rest = caixa_line_pattern.group(2)
             
-            # Procura por valores monetários com sufixo C/D no final
-            # Padrão: VALOR C/D SALDO C/D
-            # Ex: "10,00 D 112 C" ou "1000 C 500 C"
-            money_saldo_pattern = re.search(
-                r'(\d{1,3}(?:\.\d{3})*,\d{2}|\d+,\d{2}|\d+[CD])\s*([CD])\s+(\d{1,3}(?:\.\d{3})*,\d{2}|\d+,\d{2}|\d+[CD])\s*([CD])\s*$',
-                rest, re.IGNORECASE
-            )
+            # USA _extract_money_and_indicator PARA ENCONTRAR O ÚLTIMO VALOR MONETÁRIO
+            # (evita o bug do regex ancorado em $ que casava "85D C" em vez de "369,85D")
+            # Procura valor + saldo (dois valores no final)
+            # Primeiro, tenta achar DOIS valores monetários com sufixo C/D no final
+            money_matches = list(re.finditer(r'([-+]?(?:\d{1,3}(?:\.\d{3})+|\d+),\d{2})\s*([CD])?', rest, re.IGNORECASE))
             
-            if money_saldo_pattern:
-                # Tem valor e saldo no final - separa
-                valor_str = money_saldo_pattern.group(1)
-                valor_suffix = money_saldo_pattern.group(2)
-                saldo_str = money_saldo_pattern.group(3)
-                saldo_suffix = money_saldo_pattern.group(4)
+            if len(money_matches) >= 2:
+                # Tem pelo menos dois valores - assume que o penúltimo é o valor da transação
+                # e o último é o saldo
+                valor_match = money_matches[-2]
+                saldo_match = money_matches[-1]
                 
-                # Remove valor e saldo do resto
-                desc_part = rest[:money_saldo_pattern.start()].strip()
+                valor_str = valor_match.group(1)
+                valor_suffix = valor_match.group(2).upper() if valor_match.group(2) else ''
+                saldo_str = saldo_match.group(1)
+                saldo_suffix = saldo_match.group(2).upper() if saldo_match.group(2) else ''
+                
+                # Remove ambos do resto (do início do penúltimo até o fim)
+                desc_part = rest[:valor_match.start()].strip()
                 
                 # Extrai CPF/CNPJ se presente (padrão **XXX.XXX/0**)
                 cpf_match = re.search(r'(\*\*\d{3}[\./]\d{3}[\./]\d{3}/\d\*\*)', desc_part)
@@ -494,16 +502,13 @@ def _preprocess_caixa_ocr(text: str) -> str:
                 processed_lines.append(f"Saldo: {saldo_str} {saldo_suffix}")
                 continue
             
-            # Padrão alternativo: apenas valor com sufixo (sem saldo explícito no final)
-            money_only_pattern = re.search(
-                r'(\d{1,3}(?:\.\d{3})*,\d{2}|\d+,\d{2}|\d+[CD])\s*([CD])\s*$',
-                rest, re.IGNORECASE
-            )
-            
-            if money_only_pattern:
-                valor_str = money_only_pattern.group(1)
-                valor_suffix = money_only_pattern.group(2)
-                desc_part = rest[:money_only_pattern.start()].strip()
+            elif len(money_matches) == 1:
+                # Apenas um valor monetário - usa _extract_money_and_indicator logic
+                valor_match = money_matches[0]
+                valor_str = valor_match.group(1)
+                valor_suffix = valor_match.group(2).upper() if valor_match.group(2) else ''
+                
+                desc_part = rest[:valor_match.start()].strip()
                 
                 # Extrai CPF/CNPJ se presente
                 cpf_match = re.search(r'(\*\*\d{3}[\./]\d{3}[\./]\d{3}/\d\*\*)', desc_part)
@@ -587,16 +592,27 @@ def _parse_generic_lines(text: str, bank: str, source_file: str, use_suffix: boo
             i += 1
             continue
              
+        # CORREÇÃO: Saneamento conservador de OCR em datas ANTES do regex
+        # Substitui O/o -> 0, l/I -> 1 em padrões que parecem datas
+        line_for_date = line
+        # Padrão: dd/mm/aaaa ou dd/mm/aa onde letras podem ser OCR ruins
+        # Substitui O/o -> 0 e l/I -> 1 em contextos de data (entre separadores / . - ou dígitos)
+        line_for_date = re.sub(r'(?<=[\d/.\-])[Oo](?=[\d/.\-])', '0', line_for_date)
+        line_for_date = re.sub(r'(?<=[\d/.\-])[lI](?=[\d/.\-])', '1', line_for_date)
+        # Também no início da string
+        line_for_date = re.sub(r'^[Oo](?=\d)', '0', line_for_date)
+        line_for_date = re.sub(r'^[lI](?=\d)', '1', line_for_date)
+             
         date_str: Optional[str] = None
         is_short = False
-        full_dates = re.findall(DATE_FULL_REGEX, line)
+        full_dates = re.findall(DATE_FULL_REGEX, line_for_date)
         if full_dates:
             if len(full_dates) > 1:
                 i += 1
                 continue
             date_str = full_dates[0]
         else:
-            short = re.match(DATE_SHORT_REGEX, line)
+            short = re.match(DATE_SHORT_REGEX, line_for_date)
             if short:
                 date_str, is_short = short.group(1), True
                 
@@ -626,10 +642,16 @@ def _parse_generic_lines(text: str, bank: str, source_file: str, use_suffix: boo
             continue
             
         parsed_date, date_warning = validate_and_fix_date(date_str, is_short, context_year)
+        
+        # CORREÇÃO CRÍTICA: Não descartar transações com data corrompida
+        # Se a data não pôde ser validada/corrigida, usa sentinela 1900-01-01
+        # e marca date_pending_review=True para revisão humana
+        date_pending_review = False
         if parsed_date is None:
-            i += 1
-            continue
-        if date_warning:
+            parsed_date = date(1900, 1, 1)  # Sentinela para "data pendente de revisão"
+            date_pending_review = True
+            logger.warning(f"Data inválida/corrompida '{date_str}' - transação preservada com data pendente de revisão: {description[:80] if 'description' in locals() else line[:80]}")
+        elif date_warning:
             logger.warning(f"Data corrigida na linha: {date_warning}")
             
         description = _clean_description(line, date_str, amount_str if consumed_until == i else "")
@@ -640,6 +662,10 @@ def _parse_generic_lines(text: str, bank: str, source_file: str, use_suffix: boo
                 
         if not description:
             description = "Lançamento não identificado"
+        
+        # Adiciona marcador de data pendente na descrição se aplicável
+        if date_pending_review:
+            description = f"[DATA PENDENTE DE REVISÃO] {description}"
             
         # Classificação: prioridade semântica > sufixo > seção
         is_credit = _semantic_classify_credit_debit(description)
@@ -654,7 +680,7 @@ def _parse_generic_lines(text: str, bank: str, source_file: str, use_suffix: boo
                 if old_suffix in ("C", "D"):
                     is_credit = old_suffix == "C"
                     
-        needs_review = is_credit is None
+        needs_review = is_credit is None or date_pending_review
         amount = parse_money_value(amount_str)
         if is_credit is True and amount < 0:
             amount = -amount
@@ -667,6 +693,7 @@ def _parse_generic_lines(text: str, bank: str, source_file: str, use_suffix: boo
             bank=bank,
             source_file=source_file,
             needs_review=needs_review,
+            date_pending_review=date_pending_review,
         ))
         i = consumed_until + 1
     return transactions
@@ -784,9 +811,14 @@ def parse_generic_br(text: str, bank: str = "generic", source_file: str = "") ->
             continue
         
         parsed_date, date_warning = validate_and_fix_date(date_str, is_short, context_year)
+        
+        # CORREÇÃO CRÍTICA: Não descartar transações com data corrompida
+        date_pending_review = False
         if parsed_date is None:
-            continue
-        if date_warning:
+            parsed_date = date(1900, 1, 1)  # Sentinela para "data pendente de revisão"
+            date_pending_review = True
+            logger.warning(f"Data inválida/corrompida '{date_str}' - transação preservada com data pendente de revisão")
+        elif date_warning:
             logger.warning(f"Data corrigida na linha: {date_warning}")
         
         # Extrai descrição (tudo entre data e valor)
@@ -805,6 +837,10 @@ def parse_generic_br(text: str, bank: str = "generic", source_file: str = "") ->
         if not description:
             description = "Lançamento não identificado"
         
+        # Adiciona marcador de data pendente na descrição se aplicável
+        if date_pending_review:
+            description = f"[DATA PENDENTE DE REVISÃO] {description}"
+        
         # PRIORIDADE 1: Classificação semântica baseada no histórico
         is_credit = _semantic_classify_credit_debit(description)
         
@@ -812,11 +848,11 @@ def parse_generic_br(text: str, bank: str = "generic", source_file: str = "") ->
         if is_credit is None and suffix:
             is_credit = suffix == 'C'
         
-        # PRIORIDADE 3: Sinal explícito no valor
+        # PRIORIDADE 3: Sinal explícito no valor (leading OU trailing)
         if is_credit is None:
-            if amount_str.startswith('+'):
+            if amount_str.startswith('+') or amount_str.endswith('+'):
                 is_credit = True
-            elif amount_str.startswith('-'):
+            elif amount_str.startswith('-') or amount_str.endswith('-'):
                 is_credit = False
         
         # PRIORIDADE 4: Seção atual (cabeçalho de totais)
@@ -826,7 +862,7 @@ def parse_generic_br(text: str, bank: str = "generic", source_file: str = "") ->
             elif current_section == "S":
                 is_credit = False
         
-        needs_review = is_credit is None
+        needs_review = is_credit is None or date_pending_review
         amount = parse_money_value(amount_str)
         
         # Ajusta sinal conforme classificação
@@ -843,6 +879,7 @@ def parse_generic_br(text: str, bank: str = "generic", source_file: str = "") ->
             bank=bank,
             source_file=source_file,
             needs_review=needs_review,
+            date_pending_review=date_pending_review,
         ))
         
         i = consumed_until + 1
@@ -1754,12 +1791,17 @@ def parse_caixa(text: str, bank: str = "caixa", source_file: str = "") -> List[T
             continue
         
         date_str = date_match.group(1)
-        try:
-            parsed_date = date_parser.parse(date_str, dayfirst=True).date()
-        except ValueError:
-            pending_favorecido = None
-            pending_cpf_cnpj = None
-            continue
+        
+        # CORREÇÃO CRÍTICA: Usa validate_and_fix_date para saneamento conservador de OCR
+        # (ex: O->0, I/l->1) e fallback de contexto. Se ainda inválido, preserva com sentinela.
+        parsed_date, date_warning = validate_and_fix_date(date_str, is_short=False, context_year=context_year)
+        date_pending_review = False
+        if parsed_date is None:
+            parsed_date = date(1900, 1, 1)  # Sentinela para "data pendente de revisão"
+            date_pending_review = True
+            logger.warning(f"Data inválida/corrompida '{date_str}' - transação preservada com data pendente de revisão")
+        elif date_warning:
+            logger.warning(f"Data corrigida na linha: {date_warning}")
         
         # Procura valor na mesma linha ou nas próximas 3 linhas
         amount_str = None
@@ -1841,6 +1883,10 @@ def parse_caixa(text: str, bank: str = "caixa", source_file: str = "") -> List[T
         
         description = " | ".join([p for p in desc_parts if p]) if desc_parts else "Lançamento não identificado"
         
+        # Adiciona marcador de data pendente na descrição se aplicável
+        if date_pending_review:
+            description = f"[DATA PENDENTE DE REVISÃO] {description}"
+        
         # Ajusta sinal do amount conforme is_credit
         if is_credit is True and amount < 0:
             amount = -amount
@@ -1850,7 +1896,8 @@ def parse_caixa(text: str, bank: str = "caixa", source_file: str = "") -> List[T
         transactions.append(Transaction(
             date=parsed_date, description=description, amount=amount,
             is_credit=is_credit, bank=bank, source_file=source_file,
-            needs_review=(is_credit is None),
+            needs_review=(is_credit is None or date_pending_review),
+            date_pending_review=date_pending_review,
         ))
     
     return transactions

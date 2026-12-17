@@ -375,12 +375,17 @@ def generate_report(metrics: Dict[str, Any], holder_name: str,
     valid_txs = metrics.get("entradas_validas", [])
     manual_count = 0
     ia_count = 0
+    pending_date_txs = []  # Transações com data pendente de revisão
+    
     if valid_txs:
-        # Agrupar transações por mês/ano
+        # Agrupar transações por mês/ano (EXCLUINDO as com data pendente de revisão)
         monthly_groups = defaultdict(list)
         for tx in valid_txs:
-            month_key = (tx.date.year, tx.date.month)
-            monthly_groups[month_key].append(tx)
+            if getattr(tx, 'date_pending_review', False):
+                pending_date_txs.append(tx)
+            else:
+                month_key = (tx.date.year, tx.date.month)
+                monthly_groups[month_key].append(tx)
         # Ordenar os meses cronologicamente
         sorted_months = sorted(monthly_groups.keys(), key=lambda x: (x[0], x[1]))
         MESES_PT = {
@@ -431,6 +436,49 @@ def generate_report(metrics: Dict[str, Any], holder_name: str,
             ], len(detail_data))))
             story.append(detail_table)
             story.append(Spacer(1, 0.5 * cm))
+        
+        # --- Seção especial: Transações com Data Pendente de Revisão ---
+        if pending_date_txs:
+            story.append(Spacer(1, 0.5 * cm))
+            story.append(Paragraph(
+                "Entradas com Data Pendente de Revisão (OCR ilegível)",
+                ParagraphStyle("PendingDateTitle", parent=section_title_style, fontSize=11,
+                               textColor=GRAY_TEXT, spaceBefore=10, spaceAfter=5)
+            ))
+            pending_data = [[Paragraph("Descrição", S["head_l"]),
+                             Paragraph("Valor", S["head_r"])]]
+            pending_subtotal = Decimal('0.00')
+            for tx in pending_date_txs:
+                _canary_negative_valid(tx)
+                desc = escape(tx.description or "-")
+                if _is_manual(tx):
+                    desc += " *"
+                    manual_count += 1
+                if _is_gemini(tx):
+                    desc += " [IA]"
+                    ia_count += 1
+                pending_data.append([
+                    Paragraph(desc, S["cell_l"]),
+                    Paragraph(format_currency(tx.amount), S["cell_r"]),
+                ])
+                pending_subtotal += _to_decimal(tx.amount)
+            pending_data.append([
+                Paragraph("<b>Subtotal (Data Pendente)</b>", S["cell_l"]),
+                Paragraph(f"<b>{format_currency(pending_subtotal)}</b>", S["cell_r"]),
+            ])
+            pending_table = Table(pending_data, colWidths=[13.5 * cm, 3.5 * cm], repeatRows=1)
+            pending_table.setStyle(TableStyle(_zebra([
+                ("BACKGROUND", (0, 0), (-1, 0), PRIMARY_BLUE),
+                ("BACKGROUND", (0, len(pending_data) - 1), (-1, len(pending_data) - 1), LIGHT_BLUE),
+            ], len(pending_data))))
+            story.append(pending_table)
+            story.append(Spacer(1, 0.2 * cm))
+            story.append(Paragraph(
+                "⚠ As transações acima têm data ilegível no OCR (exibida como 01/01/1900). "
+                "Revise manualmente e informe a data correta antes de usar estes valores.",
+                S["note"]
+            ))
+
         # Notas de rastreabilidade (se houver)
         if manual_count > 0:
             story.append(Spacer(1, 0.2 * cm))

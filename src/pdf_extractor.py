@@ -88,15 +88,16 @@ VOWEL_RATIO_MAX = 0.55
 # Palavras reais do português (match exato, sem acento) são estatisticamente
 # impossíveis de surgir por acaso em texto embaralhado: este é o sinal
 # confiável de legibilidade.
+# CORREÇÃO: Removidos espaços finais — o tokenizer usa re.findall(r"[a-z]+") que NÃO inclui espaços.
 COMMON_PT_WORDS = {
-    "de ", "da ", "do ", "das ", "dos ", "para ", "por ", "com ", "sem ", "nos ", "nas ",
-    "conta ", "valor ", "valores ", "data ", "datas ", "saldo ", "banco ",
-    "pagamento ", "pagamentos ", "transferencia ", "transferido ", "recebido ",
-    "recebidos ", "enviado ", "enviados ", "pix ", "boleto ", "boletos ", "cartao ",
-    "compra ", "compras ", "debito ", "credito ", "extrato ", "movimentacao ",
-    "movimentacoes ", "titular ", "agencia ", "documento ", "referente ",
-    "descricao ", "lancamento ", "lancamentos ", "periodo ", "historico ",
-    "disponivel ", "total ", "entrada ", "entradas ", "saida ",
+    "de", "da", "do", "das", "dos", "para", "por", "com", "sem", "nos", "nas",
+    "conta", "valor", "valores", "data", "datas", "saldo", "banco",
+    "pagamento", "pagamentos", "transferencia", "transferido", "recebido",
+    "recebidos", "enviado", "enviados", "pix", "boleto", "boletos", "cartao",
+    "compra", "compras", "debito", "credito", "extrato", "movimentacao",
+    "movimentacoes", "titular", "agencia", "documento", "referente",
+    "descricao", "lancamento", "lancamentos", "periodo", "historico",
+    "disponivel", "total", "entrada", "entradas", "saida",
 }
 
 # Calibração conservadora (documentação do raciocínio):

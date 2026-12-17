@@ -300,5 +300,117 @@ class TestIntegrationCases:
         assert txs[0].is_credit is True
 
 
+class TestCorruptedDateHandling:
+    """Testa que transações com data corrompida NÃO são descartadas."""
+    
+    def test_corrupted_date_sanitized_by_ocr_fix(self):
+        """Data com OCR corrompido (ex: 01/O2/2025) é saneada pelo pré-processamento."""
+        # "O" em vez de "0" no dia - OCR comum
+        text = "01/O2/2026 PIX RECEBIDO TESTE 100,00 C"
+        txs = parse_generic(text, bank="generic", source_file="test.pdf")
+        
+        # Transação deve ser preservada (não descartada)
+        assert len(txs) == 1
+        tx = txs[0]
+        assert tx.amount == Decimal("100.00")
+        assert tx.is_credit is True
+        # Data deve ser saneada (O->0) e válida, NÃO sentinela
+        assert tx.date_pending_review is False
+        assert tx.date == date(2026, 2, 1)  # 01/02/2026
+        # Descrição NÃO deve ter marcador de data pendente
+        assert "[DATA PENDENTE DE REVISÃO]" not in tx.description
+        assert tx.needs_review is False
+    
+    def test_partially_corrupted_date_sanitized(self):
+        """Data parcialmente corrompida (ex: l/02/2026) deve ser saneada."""
+        # "l" minúsculo em vez de "1" - OCR comum
+        # Adiciona "1" no início para o regex pegar (formato dd/mm)
+        text = "0l/02/2026 PIX RECEBIDO TESTE 50,00 C"
+        txs = parse_generic(text, bank="generic", source_file="test.pdf")
+        
+        assert len(txs) == 1
+        tx = txs[0]
+        # validate_and_fix_date deve corrigir l->1
+        assert tx.date_pending_review is False  # Data corrigida com sucesso
+        assert tx.date == date(2026, 2, 1)
+        assert tx.amount == Decimal("50.00")
+        assert tx.is_credit is True
+    
+    def test_truly_uncorrectable_date_uses_sentinel(self):
+        """Data que passa no regex mas falha na validação usa sentinela 1900-01-01."""
+        # Data com números inválidos (mês 99) - passa no regex mas falha na validação
+        text = "01/99/2026 PIX RECEBIDO TESTE 100,00 C"
+        txs = parse_generic(text, bank="generic", source_file="test.pdf")
+        
+        assert len(txs) == 1
+        tx = txs[0]
+        assert tx.amount == Decimal("100.00")
+        assert tx.is_credit is True
+        # Data deve ser sentinela (mês 99 inválido)
+        assert tx.date_pending_review is True
+        assert tx.date == date(1900, 1, 1)
+        assert "[DATA PENDENTE DE REVISÃO]" in tx.description
+        assert tx.needs_review is True
+    
+    def test_missing_year_fallback_to_context(self):
+        """Data sem ano (dd/mm) deve usar contexto ou ano atual."""
+        text = "15/03 PIX RECEBIDO TESTE 200,00 C"
+        txs = parse_generic(text, bank="generic", source_file="test.pdf")
+        
+        assert len(txs) == 1
+        tx = txs[0]
+        assert tx.amount == Decimal("200.00")
+        assert tx.is_credit is True
+        # Data curta deve usar ano atual/contexto
+        assert tx.date.month == 3
+        assert tx.date.day == 15
+
+
+class TestGenericParserWithNoisyOCR:
+    """Testa parser genérico com OCR ruidoso realista."""
+    
+    def test_noisy_ocr_pix_enviado_debito(self):
+        """OCR com palavras coladas: 'PIXENVIADO' deve virar 'PIX ENVIADO' -> débito."""
+        text = "01/01/2026 PIXENVIADO JOAO 100,00 D"
+        txs = parse_generic(text, bank="generic", source_file="test.pdf")
+        
+        assert len(txs) == 1
+        tx = txs[0]
+        assert tx.is_credit is False  # Semântica: ENVIADO = débito
+        assert tx.amount == Decimal("-100.00")
+        # normalize_ocr_text deve separar PIX ENVIADO
+        assert "PIX ENVIADO" in tx.description or "PIXENVIADO" in tx.description
+    
+    def test_noisy_ocr_valor_negativo_brasileiro(self):
+        """Valores negativos brasileiros: -1.234,56 / 1234,56- / 1234,56D."""
+        text = "01/01/2026 TESTE -1.234,56\n02/01/2026 TESTE 1.234,56-\n03/01/2026 TESTE 1.234,56D"
+        txs = parse_generic(text, bank="generic", source_file="test.pdf")
+        
+        assert len(txs) == 3
+        # Todos devem ser débito (valor negativo)
+        for tx in txs:
+            assert tx.amount == Decimal("-1234.56")
+            assert tx.is_credit is False
+    
+    def test_noisy_ocr_valor_positivo_brasileiro(self):
+        """Valores positivos brasileiros: +1.234,56 / 1.234,56C / 1.234,56 (sem indicador = needs_review)."""
+        text = "01/01/2026 TESTE +1.234,56\n02/01/2026 TESTE 1.234,56C\n03/01/2026 TESTE 1.234,56"
+        txs = parse_generic(text, bank="generic", source_file="test.pdf")
+        
+        assert len(txs) == 3
+        # Primeira: sinal + explícito -> crédito
+        assert txs[0].amount == Decimal("1234.56")
+        assert txs[0].is_credit is True
+        assert txs[0].needs_review is False
+        # Segunda: sufixo C -> crédito
+        assert txs[1].amount == Decimal("1234.56")
+        assert txs[1].is_credit is True
+        assert txs[1].needs_review is False
+        # Terceira: sem indicador -> indeterminado (needs_review=True)
+        assert txs[2].amount == Decimal("1234.56")
+        assert txs[2].is_credit is None
+        assert txs[2].needs_review is True
+
+
 if __name__ == "__main__":
     pytest.main([__file__, "-v"])

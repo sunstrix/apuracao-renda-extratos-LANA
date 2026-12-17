@@ -251,7 +251,7 @@ section[data-testid="stSidebar"] h2 {
 }
 
 .app-header-text h1 {
-  color: var(--color-text-on-brand);
+  color: var(--color-text-on-brand) !important;
   margin: 0 0 var(--space-2) 0;
   font-size: clamp(var(--text-xl), 2.5vw, var(--text-3xl));
   font-weight: 700;
@@ -330,6 +330,21 @@ button[data-testid="stBaseButton-primary"] {
   color: var(--color-text-on-brand) !important;
   transition: all var(--transition-fast) !important;
   min-height: 44px; /* Touch target */
+}
+
+/* CORREÇÃO: Tooltip icon (?) NÃO deve ser estilizado como botão primário */
+button[data-testid="stTooltipIcon"],
+button[data-testid="stTooltipIcon"]:hover,
+button[data-testid="stTooltipIcon"]:focus,
+button[data-testid="stTooltipIcon"]:active {
+  background: transparent !important;
+  box-shadow: none !important;
+  border: none !important;
+  padding: var(--space-1) !important;
+  font-size: var(--text-base) !important;
+  color: var(--color-text-secondary) !important;
+  min-height: auto !important;
+  min-width: auto !important;
 }
 
 .stButton > button[kind="primary"]:hover,

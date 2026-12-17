@@ -142,9 +142,10 @@ def _process_single_pdf(uploaded_file, mode: str = "local", gemini_ok: bool = Fa
     Modos de extração:
     - "local": Apenas pipeline local determinístico (padrão, sem API)
     - "hybrid": Tenta local primeiro; se PDF for só imagem (sem camada de texto) E gemini_ok, usa Gemini
-    - "force_gemini": Força uso do Gemini (requer gemini_ok=True)
+    - "force_gemini": Força uso do Gemini (requer gemini_ok=True) - BYPASSA CACHE LOCAL
     
-    Cache: Usa cache persistente SHA-256 (pdf_bytes + exclusion_keywords.json)
+    Cache: Usa cache persistente SHA-256 com versionamento automático de pipeline.
+    Namespaces de cache separados por modo: "local", "gemini", "force_gemini".
     """
     info_gemini = {"used": False, "mismatches": []}
     start_time = time.perf_counter()
@@ -153,12 +154,24 @@ def _process_single_pdf(uploaded_file, mode: str = "local", gemini_ok: bool = Fa
     pdf_bytes = uploaded_file.read()
     
     # --- Cache persistente SHA-256 ---
-    cached = load_from_cache(pdf_bytes, mode=mode)
-    if cached is not None:
-        txs, bank, holder, source_name = cached
-        elapsed = time.perf_counter() - start_time
-        logger.info(f"Cache hit para {uploaded_file.name}: {len(txs)} transações em {elapsed:.3f}s")
-        return (uploaded_file.name, True, txs, bank, holder, None, info_gemini, elapsed, "cache")
+    # BYPASS NO MODO "force_gemini": Não verifica cache local/hibrido para forçar chamada real à API
+    # O cache "force_gemini" é namespace separado e começa vazio
+    cache_mode = mode
+    check_cache = True
+    if mode == "force_gemini":
+        # No modo forçado, usa namespace "force_gemini" (separado do "gemini" normal)
+        # e NÃO verifica cache para garantir chamada à API
+        cache_mode = "force_gemini"
+        check_cache = False
+        logger.info(f"Modo FORÇAR GEMINI: Bypass de cache para {uploaded_file.name} - forçando chamada à API")
+    
+    if check_cache:
+        cached = load_from_cache(pdf_bytes, mode=cache_mode)
+        if cached is not None:
+            txs, bank, holder, source_name = cached
+            elapsed = time.perf_counter() - start_time
+            logger.info(f"Cache hit para {uploaded_file.name}: {len(txs)} transações em {elapsed:.3f}s (modo: {cache_mode})")
+            return (uploaded_file.name, True, txs, bank, holder, None, info_gemini, elapsed, "cache")
     
     # --- Determina se deve tentar Gemini ---
     use_gemini_now = False
@@ -194,9 +207,10 @@ def _process_single_pdf(uploaded_file, mode: str = "local", gemini_ok: bool = Fa
                 info_gemini["used"] = True
                 info_gemini["mismatches"] = mismatches
                 elapsed = time.perf_counter() - start_time
-                # Salva no cache (inclui modo para separar cache local vs gemini)
-                save_to_cache(pdf_bytes, txs, bank, holder, uploaded_file.name, mode="gemini")
-                return (uploaded_file.name, True, txs, bank, holder, None, info_gemini, elapsed, "gemini")
+                # Salva no cache com namespace apropriado
+                save_mode = "force_gemini" if mode == "force_gemini" else "gemini"
+                save_to_cache(pdf_bytes, txs, bank, holder, uploaded_file.name, mode=save_mode)
+                return (uploaded_file.name, True, txs, bank, holder, None, info_gemini, elapsed, save_mode)
             logger.warning(
                 "Gemini retornou 0 transações para %s; usando fallback local.",
                 uploaded_file.name,
@@ -228,7 +242,7 @@ def _process_single_pdf(uploaded_file, mode: str = "local", gemini_ok: bool = Fa
             detected_holder = try_detect_holder_name(pages)
             
         elapsed = time.perf_counter() - start_time
-        # Salva no cache (inclui modo para separar cache local vs gemini)
+        # Salva no cache com namespace "local"
         save_to_cache(pdf_bytes, txs, bank, detected_holder, uploaded_file.name, mode="local")
         return (uploaded_file.name, True, txs, bank, detected_holder, None, info_gemini, elapsed, "local")
     except Exception as e:
@@ -265,9 +279,11 @@ def build_review_dataframe(raw) -> pd.DataFrame:
 # HERO SECTION (Header profissional com logo, título, autoria e badge)
 # ---------------------------------------------------------------------------
 def render_hero_section(extraction_mode: str = "local", gemini_ok: bool = False) -> None:
-    """Renderiza o cabeçalho hero com logo SVG, título, autoria e badge de status."""
-    import textwrap
+    """Renderiza o cabeçalho hero com logo SVG, título, autoria e badge de status.
     
+    CORREÇÃO: HTML compacto sem indentação para evitar vazamento de código no Markdown
+    (textwrap.dedent com 4+ espaços no início da linha vira bloco de código).
+    """
     mode_badges = {
         "local": ("badge-info", "⚡ Modo Local Instantâneo", ""),
         "hybrid": ("badge-success" if gemini_ok else "badge-warning", "🧠 Modo Híbrido", '<span class="badge-dot"></span>' if gemini_ok else ""),
@@ -275,58 +291,59 @@ def render_hero_section(extraction_mode: str = "local", gemini_ok: bool = False)
     }
     badge_class, badge_text, badge_dot = mode_badges.get(extraction_mode, ("badge-info", "Modo Local", ""))
     
-    html = textwrap.dedent(f"""
-        <div class="app-header">
-            <div class="app-header-content">
-                <div class="app-header-icon" aria-label="Ícone da aplicação">
-                    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">
-                        <path d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z" stroke-linecap="round" stroke-linejoin="round"/>
-                    </svg>
-                </div>
-                <div class="app-header-text">
-                    <h1>Apuração de Renda via Extratos PDF</h1>
-                    <p>Consolidação inteligente, revisão humana e relatório executivo em segundos.</p>
-                    <p class="app-header-author">Desenvolvido por Lana Gleizi Vieira Paes</p>
-                </div>
-            </div>
-            <div class="badge {badge_class}" aria-label="Status do modo de extração">
-                {badge_dot}
-                {badge_text}
-            </div>
-        </div>
-    """).strip()
+    # HTML em linha única (compacto) - NENHUMA linha começa com 4+ espaços
+    html = (
+        '<div class="app-header">'
+        '<div class="app-header-content">'
+        '<div class="app-header-icon" aria-label="Ícone da aplicação">'
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">'
+        '<path d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z" stroke-linecap="round" stroke-linejoin="round"/>'
+        '</svg>'
+        '</div>'
+        '<div class="app-header-text">'
+        '<h1>Apuração de Renda via Extratos PDF</h1>'
+        '<p>Consolidação inteligente, revisão humana e relatório executivo em segundos.</p>'
+        '<p class="app-header-author">Desenvolvido por Lana Gleizi Vieira Paes</p>'
+        '</div>'
+        '</div>'
+        f'<div class="badge {badge_class}" aria-label="Status do modo de extração">'
+        f'{badge_dot}{badge_text}'
+        '</div>'
+        '</div>'
+    )
     
     st.markdown(html, unsafe_allow_html=True)
 
 def render_footer() -> None:
-    """Renderiza o rodapé com autoria e links para GitHub/README."""
-    import textwrap
+    """Renderiza o rodapé com autoria e links para GitHub/README.
     
-    html = textwrap.dedent("""
-        <div class="app-footer">
-            <div class="app-footer-content">
-                <p class="app-footer-author">Desenvolvido por Lana Gleizi Vieira Paes</p>
-                <div class="app-footer-links">
-                    <a href="https://github.com/sunstrix/apuracao-renda-extratos-LANA" target="_blank" rel="noopener noreferrer" aria-label="Repositório no GitHub">
-                        <svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="currentColor">
-                            <path d="M12 0c-6.626 0-12 5.373-12 12 0 5.302 3.438 9.8 8.207 11.387.599.111.793-.261.793-.577v-2.234c-3.338.726-4.033-1.416-4.033-1.416-.546-1.387-1.333-1.756-1.333-1.756-1.089-.745.083-.729.083-.729 1.205.084 1.839 1.237 1.839 1.237 1.07 1.834 2.807 1.304 3.492.997.107-.775.418-1.305.762-1.604-2.665-.305-5.467-1.334-5.467-5.931 0-1.311.469-2.381 1.236-3.221-.124-.303-.535-1.524.117-3.176 0 0 1.008-.322 3.301 1.23.957-.266 1.983-.399 3.003-.404 1.02.005 2.047.138 3.006.404 2.291-1.552 3.297-1.23 3.297-1.23.653 1.653.242 2.874.118 3.176.77.84 1.235 1.911 1.235 3.221 0 4.609-2.807 5.624-5.479 5.921.43.372.823 1.102.823 2.222v3.293c0 .319.192.694.801.576 4.765-1.589 8.199-6.086 8.199-11.386 0-6.627-5.373-12-12-12z"/>
-                        </svg>
-                        GitHub
-                    </a>
-                    <a href="https://github.com/sunstrix/apuracao-renda-extratos-LANA/blob/main/README.md" target="_blank" rel="noopener noreferrer" aria-label="Documentação">
-                        <svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                            <path d="M14 2H6a2 2 0 00-2 2v16a2 2 0 002 2h12a2 2 0 002-2V8z"></path>
-                            <polyline points="14 2 14 8 20 8"></polyline>
-                            <line x1="16" y1="13" x2="8" y2="13"></line>
-                            <line x1="16" y1="17" x2="8" y2="17"></line>
-                            <polyline points="10 9 9 9 8 9"></polyline>
-                        </svg>
-                        Documentação
-                    </a>
-                </div>
-            </div>
-        </div>
-    """).strip()
+    CORREÇÃO: HTML compacto sem indentação para evitar vazamento de código no Markdown.
+    """
+    html = (
+        '<div class="app-footer">'
+        '<div class="app-footer-content">'
+        '<p class="app-footer-author">Desenvolvido por Lana Gleizi Vieira Paes</p>'
+        '<div class="app-footer-links">'
+        '<a href="https://github.com/sunstrix/apuracao-renda-extratos-LANA" target="_blank" rel="noopener noreferrer" aria-label="Repositório no GitHub">'
+        '<svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="currentColor">'
+        '<path d="M12 0c-6.626 0-12 5.373-12 12 0 5.302 3.438 9.8 8.207 11.387.599.111.793-.261.793-.577v-2.234c-3.338.726-4.033-1.416-4.033-1.416-.546-1.387-1.333-1.756-1.333-1.756-1.089-.745.083-.729.083-.729 1.205.084 1.839 1.237 1.839 1.237 1.07 1.834 2.807 1.304 3.492.997.107-.775.418-1.305.762-1.604-2.665-.305-5.467-1.334-5.467-5.931 0-1.311.469-2.381 1.236-3.221-.124-.303-.535-1.524.117-3.176 0 0 1.008-.322 3.301 1.23.957-.266 1.983-.399 3.003-.404 1.02.005 2.047.138 3.006.404 2.291-1.552 3.297-1.23 3.297-1.23.653 1.653.242 2.874.118 3.176.77.84 1.235 1.911 1.235 3.221 0 4.609-2.807 5.624-5.479 5.921.43.372.823 1.102.823 2.222v3.293c0 .319.192.694.801.576 4.765-1.589 8.199-6.086 8.199-11.386 0-6.627-5.373-12-12-12z"/>'
+        '</svg>'
+        'GitHub'
+        '</a>'
+        '<a href="https://github.com/sunstrix/apuracao-renda-extratos-LANA/blob/main/README.md" target="_blank" rel="noopener noreferrer" aria-label="Documentação">'
+        '<svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">'
+        '<path d="M14 2H6a2 2 0 00-2 2v16a2 2 0 002 2h12a2 2 0 002-2V8z"></path>'
+        '<polyline points="14 2 14 8 20 8"></polyline>'
+        '<line x1="16" y1="13" x2="8" y2="13"></line>'
+        '<line x1="16" y1="17" x2="8" y2="17"></line>'
+        '<polyline points="10 9 9 9 8 9"></polyline>'
+        '</svg>'
+        'Documentação'
+        '</a>'
+        '</div>'
+        '</div>'
+        '</div>'
+    )
     
     st.markdown(html, unsafe_allow_html=True)
 

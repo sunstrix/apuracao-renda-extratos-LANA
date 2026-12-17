@@ -85,12 +85,52 @@ class GeminiExtractionError(Exception):
     """Falha controlada da extração via Gemini (o app faz fallback local)."""
 
 def get_api_key() -> Optional[str]:
-    """Chave vinda exclusivamente do ambiente (.env / secrets)."""
-    return (os.getenv("GEMINI_API_KEY") or "").strip() or None
+    """Chave vinda exclusivamente do ambiente (.env / secrets / Streamlit secrets)."""
+    key = (os.getenv("GEMINI_API_KEY") or "").strip()
+    return key if key else None
 
 def gemini_available() -> bool:
     """True se há chave configurada (não testa quota/rede)."""
     return get_api_key() is not None
+
+def get_gemini_error_guidance(error: Exception) -> str:
+    """
+    Retorna mensagem de erro acionável baseada no tipo de erro do Gemini.
+    """
+    text = str(error)
+    if "401" in text or "UNAUTHENTICATED" in text or "API_KEY" in text.upper():
+        return (
+            "Erro de autenticação: GEMINI_API_KEY inválida ou expirada. "
+            "Verifique se a chave no .env/Streamlit Secrets está correta e tem permissão para Gemini API."
+        )
+    elif "403" in text or "PERMISSION_DENIED" in text:
+        return (
+            "Erro de permissão: A chave API não tem acesso ao Gemini. "
+            "Verifique no Google Cloud Console se a API 'Generative Language API' está habilitada para o projeto."
+        )
+    elif "429" in text or "RESOURCE_EXHAUSTED" in text or "quota" in text.lower():
+        return (
+            "Cota excedida (rate limit): Muitas requisições em pouco tempo. "
+            "Aguarde alguns minutos ou verifique sua cota no Google Cloud Console. "
+            "O sistema tenta automaticamente com backoff exponencial (3 tentativas)."
+        )
+    elif "404" in text and ("NOT_FOUND" in text or "no longer available" in text):
+        return (
+            "Modelo não encontrado: O modelo configurado foi descontinuado. "
+            "O sistema tenta automaticamente modelos de fallback (gemini-3.6-flash, gemini-3.5-flash-lite)."
+        )
+    elif "timeout" in text.lower() or "deadline" in text.lower():
+        return (
+            "Timeout na requisição: A API demorou muito para responder. "
+            "Tente novamente ou use o modo Local Instantâneo."
+        )
+    elif "JSON" in text or "schema" in text.lower() or "parse" in text.lower():
+        return (
+            "Erro de parsing: A resposta da API não está no formato JSON esperado. "
+            "Isso pode indicar mudança no formato da API. Reporte este erro."
+        )
+    else:
+        return f"Erro na API Gemini: {text}. Verifique conectividade, cota e chave API."
 
 def _model_candidates() -> List[str]:
     """F5: modelo configurado primeiro, depois a cadeia (sem duplicados)."""
@@ -312,14 +352,15 @@ def _call_gemini_raw(pdf_bytes: bytes) -> str:
                     )
                     break  # Sai do loop de retry e avança para o próximo modelo
                 
-                # Demais erros (rede, auth, schema): falha imediata
-                raise GeminiExtractionError(f"Falha na chamada Gemini: {e}") from e
+                # Demais erros (rede, auth, schema): falha imediata com mensagem acionável
+                guidance = get_gemini_error_guidance(e)
+                raise GeminiExtractionError(f"{guidance} (original: {e})") from e
         
-        # Se esgotou os retries de 429, lança o erro
+        # Se esgotou os retries de 429, lança o erro com orientação
         if retry == MAX_RETRIES_429 - 1:
+            guidance = get_gemini_error_guidance(last_error) if last_error else "Erro desconhecido"
             raise GeminiExtractionError(
-                f"Falha na chamada Gemini após {MAX_RETRIES_429} tentativas "
-                f"(erro 429 persistente): {last_error}"
+                f"{guidance} (após {MAX_RETRIES_429} tentativas com backoff exponencial)"
             ) from last_error
 
     raise GeminiExtractionError(f"Falha na chamada Gemini: {last_error}")

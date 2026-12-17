@@ -231,8 +231,16 @@ def calculate_income_metrics(
         elif review_category in (CAT_EXCLUIDA_MANUAL, CAT_PENDENTE):
             review_excluidas.append(idx)
 
-        month_key = (t.date.year, t.date.month)
-        monthly_all_dates[month_key].append(t.date)
+        # CORREÇÃO: Transações com data pendente de revisão (sentinela 1900-01-01)
+        # não entram no agrupamento mensal, pois o mês real é desconhecido.
+        # Elas ainda aparecem na revisão/exclusão mas não afetam médias mensais.
+        date_pending = getattr(t, 'date_pending_review', False)
+        if not date_pending:
+            month_key = (t.date.year, t.date.month)
+            monthly_all_dates[month_key].append(t.date)
+        else:
+            # Para transações com data pendente, usa chave especial que não conta para meses
+            month_key = None
 
         if is_excluded:
             excluded_transactions.append({
@@ -243,7 +251,8 @@ def calculate_income_metrics(
             })
         else:
             valid_transactions.append(t)
-            monthly_valid_data[month_key].append(t)
+            if month_key is not None:
+                monthly_valid_data[month_key].append(t)
 
     # 2. Cálculos agregados (usando Decimal para precisão monetária)
     total_geral = sum((t.amount for t in valid_transactions), Decimal('0.00'))

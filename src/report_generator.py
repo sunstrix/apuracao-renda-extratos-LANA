@@ -450,7 +450,7 @@ def generate_report(metrics: Dict[str, Any], holder_name: str,
         Paragraph(f"<b>{format_currency(metrics.get('total_geral', Decimal('0.00')))}</b>", S["tot_r"]),
         Paragraph("", S["tot_c"]),
     ])
-    resumo_table = Table(resumo_data, colWidths=[3 * cm, 2.5 * cm, 3.5 * cm, 4.5 * cm, 2.5 * cm], repeatRows=1, splitByRow=0)
+    resumo_table = Table(resumo_data, colWidths=[3 * cm, 2.5 * cm, 3.5 * cm, 4.5 * cm, 2.5 * cm], repeatRows=1, splitByRow=1)
     resumo_table.setStyle(TableStyle(_zebra_interior([
         ("BACKGROUND", (0, 0), (-1, 0), INTERIOR_TABLE_HEADER_BG),
         ("BACKGROUND", (0, len(resumo_data) - 1), (-1, len(resumo_data) - 1), HexColor("#EFF6FF")),
@@ -513,7 +513,7 @@ def generate_report(metrics: Dict[str, Any], holder_name: str,
                 Paragraph(f"<b>Subtotal {mes_nome}/{year}</b>", S["cell_l"]),
                 Paragraph(f"<b>{format_currency(subtotal)}</b>", S["cell_r"]),
             ])
-            detail_table = Table(detail_data, colWidths=[2.5 * cm, 11.5 * cm, 3 * cm], repeatRows=1, splitByRow=0)
+            detail_table = Table(detail_data, colWidths=[2.5 * cm, 10.5 * cm, 3 * cm], repeatRows=1, splitByRow=1)
             detail_table.setStyle(TableStyle(_zebra_interior([
                 ("BACKGROUND", (0, 0), (-1, 0), INTERIOR_TABLE_HEADER_BG),
                 ("BACKGROUND", (0, len(detail_data) - 1), (-1, len(detail_data) - 1), HexColor("#EFF6FF")),
@@ -543,7 +543,7 @@ def generate_report(metrics: Dict[str, Any], holder_name: str,
                 pending_data.append([Paragraph(desc, S["cell_l"]), Paragraph(format_currency(tx.amount), S["cell_r"])])
                 pending_subtotal += _to_decimal(tx.amount)
             pending_data.append([Paragraph("<b>Subtotal (Data Pendente)</b>", S["cell_l"]), Paragraph(f"<b>{format_currency(pending_subtotal)}</b>", S["cell_r"])])
-            pending_table = Table(pending_data, colWidths=[11.5 * cm, 3 * cm], repeatRows=1, splitByRow=0)
+            pending_table = Table(pending_data, colWidths=[11.5 * cm, 3 * cm], repeatRows=1, splitByRow=1)
             pending_table.setStyle(TableStyle(_zebra_interior([
                 ("BACKGROUND", (0, 0), (-1, 0), INTERIOR_TABLE_HEADER_BG),
                 ("BACKGROUND", (0, len(pending_data) - 1), (-1, len(pending_data) - 1), HexColor("#FEF3C7")),
@@ -582,7 +582,7 @@ def generate_report(metrics: Dict[str, Any], holder_name: str,
                 Paragraph(escape(item["reason"] or "-"), S["cell_l"]),
                 Paragraph(format_currency(item["amount"]), S["cell_r"]),
             ])
-        audit_table = Table(audit_data, colWidths=[2.5 * cm, 6 * cm, 6 * cm, 3 * cm], repeatRows=1, splitByRow=0)
+        audit_table = Table(audit_data, colWidths=[2.5 * cm, 5.5 * cm, 5.5 * cm, 3 * cm], repeatRows=1, splitByRow=1)
         audit_table.setStyle(TableStyle(_zebra_interior([
             ("BACKGROUND", (0, 0), (-1, 0), INTERIOR_TABLE_HEADER_BG),
             ("TEXTCOLOR", (0, 0), (-1, 0), INTERIOR_TABLE_HEADER_TEXT),

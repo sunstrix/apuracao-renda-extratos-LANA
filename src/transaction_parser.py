@@ -78,12 +78,16 @@ def _clean_description(text: str, date_str: str = "", amount_str: str = "") -> s
 def extract_santander_holder(text: str) -> Optional[str]:
     """
     Extrai o nome do titular do extrato Santander.
-    Procura o nome na linha anterior à linha que contém "CPF".
+    Tenta múltiplas estratégias:
+    1. Linha anterior à linha que contém "CPF"
+    2. Linha após "Prezada/Prezado" 
+    3. Linha que parece ser um nome completo (2-6 palavras, só letras, primeira maiúscula)
     """
     lines = [ln.strip() for ln in (text or "").splitlines()]
+    
+    # Estratégia 1: Procura CPF
     for idx, line in enumerate(lines):
         if "CPF" in line.upper():
-            # A linha anterior ao CPF costuma ser o nome do titular
             j = idx - 1
             while j >= 0 and not lines[j].strip():
                 j -= 1
@@ -95,6 +99,33 @@ def extract_santander_holder(text: str) -> Optional[str]:
                     and all(w[0].isalpha() for w in cand.split() if w)
                 ):
                     return cand
+    
+    # Estratégia 2: Procura "Prezada/Prezado"
+    for idx, line in enumerate(lines):
+        low = line.lower()
+        if low.startswith(("prezada ", "prezado ")):
+            # Extrai o nome após "Prezada/Prezado"
+            name_part = line[8:].strip().rstrip(",.")
+            if name_part:
+                return name_part
+    
+    # Estratégia 3: Procura linha que parece nome completo (apenas no início do documento)
+    # Ex: "JULIELLEN LEMOS DA SILVEIRA"
+    for line in lines[:50]:  # Só no início do documento
+        if not line:
+            continue
+        words = line.split()
+        if (
+            2 <= len(words) <= 6
+            and not any(ch.isdigit() for ch in line)
+            and all(w[0].isalpha() for w in words if w)
+            and all(w.isupper() or w.istitle() for w in words if w)
+        ):
+            # Verifica se não é um cabeçalho conhecido
+            low = line.lower()
+            if not any(kw in low for kw in ("santander", "extrato", "consolidado", "inteligente", "proteja", "golpe", "informação", "segurança", "prezada", "prezado")):
+                return line
+    
     return None
 
 
@@ -283,6 +314,7 @@ def _semantic_classify_credit_debit(description: str) -> Optional[bool]:
     # CRÉDITO EXPLÍCITO (Entrada) - palavras-chave fortes
     credit_keywords = (
         "pix recebido", "pix creditado", "pix cred", "pix credito",
+        "pixtransf", "pix transf",
         "ted recebida", "ted recebido", "doc recebido", "doc recebida",
         "deposito", "depósito", "deposito em dinheiro", "deposito cheque",
         "transferencia recebida", "transferência recebida", "transf recebida",
@@ -612,14 +644,16 @@ def _preprocess_caixa_ocr(text: str) -> str:
     "20/08/2026 DEB PIX QR COD DIN Favorecido Nxp Gaming Solutio 10,00 D"
     "CPF/CNPJ: **895.043/0**"
     "Saldo: 112 C"
+    
+    IMPORTANTE: Esta função SÓ deve processar linhas que têm múltiplas transações
+    colapsadas na mesma linha (tabelas colapsadas). Linhas que já são transações
+    individuais completas (data + descrição + 1 valor + C/D) NÃO devem ser modificadas.
     """
     if not text:
         return text
     
-    # Normaliza texto extraído por OCR para melhorar a classificação
-    text = normalize_ocr_text(text)
-    
     # Normaliza decimais com ponto para vírgula ANTES do processamento
+    # (aplicado no texto completo para manter consistência)
     text = _normalize_br_decimal(text)
     
     lines = text.split('\n')
@@ -630,6 +664,10 @@ def _preprocess_caixa_ocr(text: str) -> str:
         if not line:
             continue
             
+        # Normaliza texto extraído por OCR para melhorar a classificação
+        # APLICADO POR LINHA para preservar a estrutura de linhas
+        line = normalize_ocr_text(line)
+        
         # Pula cabeçalhos, rodapés e linhas de saldo
         if _is_caixa_skip_line(line):
             continue
@@ -651,6 +689,24 @@ def _preprocess_caixa_ocr(text: str) -> str:
             # USA _extract_money_and_indicator PARA ENCONTRAR O ÚLTIMO VALOR MONETÁRIO
             # (evita o bug do regex ancorado em $ que casava "85D C" em vez de "369,85D")
             # Procura valor + saldo (dois valores no final)
+            # Primeiro, tenta achar DOIS valores monetários com sufixo C/D no final
+            money_matches = list(re.finditer(r'([-+]?(?:\d{1,3}(?:\.\d{3})+|\d+),\d{2})\s*([CD])?', rest, re.IGNORECASE))
+            
+            # VERIFICAÇÃO CRÍTICA: Só processa como colapsado se houver evidência real
+            # de múltiplas transações na mesma linha (ex: data + valor + saldo na mesma linha)
+            # Se há apenas UM valor monetário com sufixo C/D no final, assume que a linha
+            # JÁ é uma transação completa e NÃO deve ser reprocessada.
+            has_multiple_values = len(money_matches) >= 2
+            single_value_with_suffix = len(money_matches) == 1 and money_matches[0].group(2)
+            
+            # Se há apenas um valor com sufixo C/D, a linha JÁ é uma transação completa
+            # Não deve ser reprocessada como se fosse colapsada
+            if not has_multiple_values or single_value_with_suffix:
+                # Linha já é uma transação completa - mantém como está
+                processed_lines.append(line)
+                continue
+            
+            # Tem múltiplos valores - processa como tabela colapsada
             # Primeiro, tenta achar DOIS valores monetários com sufixo C/D no final
             money_matches = list(re.finditer(r'([-+]?(?:\d{1,3}(?:\.\d{3})+|\d+),\d{2})\s*([CD])?', rest, re.IGNORECASE))
             
@@ -1413,7 +1469,7 @@ def parse_caixa(text: str, bank: str = "caixa", source_file: str = "") -> List[T
     # IMPORTANTE: lookahead/lookbehind estrito para NÃO capturar dentro de CPF/CNPJ (**117.661/0*** -> não pegar 117.66)
     CAIXA_MONEY_RE = re.compile(
         r'(?<![\d*./])'           # Não precedido por dígito, *, . ou /
-        r'(\d{1,3}(?:\.\d{3})+[.,]\d{2}|\d+[.,]\d{2}|\d+[CD])'  # valor monetário
+        r'(\d{1,3}(?:\.\d{3})+[.,]\d{2}|\d+[.,]\d{2}|\d+\s*[CD])'  # valor monetário (permite espaço antes de C/D)
         r'(?![\d/])'              # Não seguido por dígito ou / (evita pegar dentro de CPF/CNPJ)
         r'\s*([CD])?', re.IGNORECASE
     )
@@ -1747,7 +1803,7 @@ def parse_itau(text: str, bank: str = "itau", source_file: str = "") -> List[Tra
             if 2020 <= year <= 2030:
                 context_year = year
                 break
-    credit_keywords = ('recebido', 'recebida', 'entrada', 'deposito', 'salário', 'salario', 'ted recebida', 'ted recebido', 'doc recebido', 'doc recebida', 'pix recebido', 'pix creditado')
+    credit_keywords = ('recebido', 'recebida', 'entrada', 'deposito', 'salário', 'salario', 'ted recebida', 'ted recebido', 'doc recebido', 'doc recebida', 'pix recebido', 'pix creditado', 'pixtransf', 'transf')
     debit_keywords = ('enviado', 'enviada', 'saida', 'saída', 'pagamento', 'compra', 'boleto', 'tarifa', 'taxa', 'ted enviada', 'ted enviado', 'doc enviado', 'doc enviada', 'pix enviado', 'pix debitado', 'pix pago')
     i = 0
     while i < len(lines):
@@ -1881,12 +1937,19 @@ def parse_santander(text: str, bank: str = "santander", source_file: str = "") -
             continue
         if 'santander' in line.lower():
             continue
+        # Tenta data completa DD/MM/YYYY primeiro
         date_match = re.match(r'(\d{2}/\d{2}/\d{4})', line)
+        # Se não achou, tenta data curta DD/MM (comum em OCR)
+        if not date_match:
+            date_match = re.match(r'(\d{2}/\d{2})\b', line)
         if not date_match:
             continue
         date_str = date_match.group(1)
         try:
-            parsed_date = date_parser.parse(date_str, dayfirst=True).date()
+            if context_year and '/' not in date_str[3:]:  # DD/MM sem ano
+                parsed_date = date_parser.parse(f"{date_str}/{context_year}", dayfirst=True).date()
+            else:
+                parsed_date = date_parser.parse(date_str, dayfirst=True).date()
         except ValueError:
             continue
         money_matches = re.findall(r'([-+]?\d{1,3}(?:\.\d{3})*,\d{2})', line)
@@ -1912,6 +1975,16 @@ def parse_santander(text: str, bank: str = "santander", source_file: str = "") -
             is_credit=is_credit, bank=bank, source_file=source_file,
             needs_review=(is_credit is None),
         ))
+    
+    # FALLBACK TRIGGER: Se o parser não consegue extrair transações de qualidade
+    # (todas com needs_review=True ou descrição genérica), retorna lista vazia
+    # para que o dispatcher use o parser genérico
+    if transactions:
+        quality_count = sum(1 for tx in transactions 
+                           if tx.needs_review is False and tx.description != "Lançamento não identificado")
+        if quality_count == 0:
+            return []
+    
     return transactions
 
 

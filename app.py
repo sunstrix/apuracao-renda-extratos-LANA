@@ -278,7 +278,7 @@ def render_sidebar_panel(extraction_mode: str, gemini_ok: bool) -> tuple[str, bo
             "Selecione o modo",
             options=list(mode_options.keys()),
             format_func=lambda k: mode_options[k][0],
-            index=list(mode_options.keys()).index(st.session_state.get("extraction_mode", "local")),
+            index=list(mode_options.keys()).index(st.session_state.get("extraction_mode", "force_gemini")),
             help="\n\n".join([f"{v[0]}: {v[1]}" for v in mode_options.values()]),
             key="extraction_mode_radio",
             label_visibility="collapsed",
@@ -650,7 +650,7 @@ def main():
     gemini_ok = gemini_available()
 
     if "extraction_mode" not in st.session_state:
-        st.session_state.extraction_mode = "local"
+        st.session_state.extraction_mode = "force_gemini"
     extraction_mode = st.session_state.extraction_mode
 
     # Inicializa holder_input no session_state para evitar UnboundLocalError
